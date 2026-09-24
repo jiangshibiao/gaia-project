@@ -2,7 +2,7 @@
  * BGA 盖亚计划对局批量拉取（断点续拉、限流友好、凭据零泄漏）。
  *
  *   npx vite-node tools/bga/bga-pull.ts [--players 500] [--delay 6000]
- *        [--logs-max 90] [--phase all|ranking|games|infos|logs|export|status]
+ *        [--logs-max 90] [--phase all|ranking|games|infos|logs|export|status|verify|daemon]
  *
  * 凭据：~/Projects/credentials/bga-cookies.txt（cookie 一行串；只按路径读，绝不打印）。
  * 缓存：reference/bga-cache/（gitignored，原始响应）：
@@ -11,13 +11,19 @@
  *   infos/<id>.json   tableinfos 原始响应（含 options——LF 判定）
  *   logs/<id>.json    archive/logs 原始响应（全量行动日志 packet）
  *   state.json        游标（ranking 进度、已爬玩家、日志日配额、limit 标记）
+ *   progress.jsonl    守护模式事件流（cycle/phase/限额/校验/错误）
+ *   STATUS.md         守护模式状态页（每轮重写：总量/最近事件/下次唤醒）
  * 导出：data/bga/tables.jsonl（git 跟踪的蒸馏摘要，export 阶段生成）
  *
  * 限流：默认请求间隔 6s（±20% 抖动），日志段 8s；429/5xx 指数退避（30s/60s/放弃）；
- * 日志接口有每日复盘配额，遇 "reached a limit" 立即停当日日志段（state.logLimitDate）。
+ * 日志接口有每日复盘配额，遇 "reached a limit"/"达到上限" 立即停当日日志段
+ * （state.logLimitDate，次日恢复）。
+ *
+ * 无人值守：`--phase daemon` 日循环（ranking→games→logs→export→verify→睡到次日），
+ * 配 `bga-daemon.sh` + launchd（com.gaia.bga-pull）实现崩溃/重启自动续跑。
  */
 
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
@@ -556,6 +562,159 @@ function phaseExport(): void {
 }
 
 // ---------------------------------------------------------------------------
+// 无人值守：verify（数据校验）/ daemon（日循环）/ STATUS（状态页）
+// ---------------------------------------------------------------------------
+
+const PROGRESS = join(CACHE, 'progress.jsonl');
+
+/** 事件落盘 + 控制台（progress.jsonl 每行一条 JSON）。 */
+function logEvent(ev: Record<string, unknown>): void {
+  const line = JSON.stringify({ ts: new Date().toISOString(), ...ev });
+  try {
+    appendFileSync(PROGRESS, line + '\n');
+  } catch {
+    // 磁盘问题不致命
+  }
+  console.log(`[daemon] ${line}`);
+}
+
+interface VerifyReport {
+  logsValid: number;
+  logsDead: number;
+  logsBad: number;
+  infosValid: number;
+  infosBad: number;
+}
+
+/** 数据有效性校验：logs 须可解析且 data.logs 非空、data.players 存在；infos 须 status==1。
+ *  坏档移入 quarantine/（不删除，可人工复核）；dead:true 真死标记原样保留。 */
+function phaseVerify(): VerifyReport {
+  const qdir = join(CACHE, 'quarantine');
+  mkdirSync(qdir, { recursive: true });
+  const rep: VerifyReport = { logsValid: 0, logsDead: 0, logsBad: 0, infosValid: 0, infosBad: 0 };
+  const logsDir = join(CACHE, 'logs');
+  if (existsSync(logsDir)) {
+    for (const f of readdirSync(logsDir)) {
+      const p = join(logsDir, f);
+      try {
+        const j = JSON.parse(readFileSync(p, 'utf8')) as { dead?: boolean; data?: { logs?: unknown[]; players?: unknown } };
+        if (j.dead === true) {
+          rep.logsDead++;
+          continue;
+        }
+        if (Array.isArray(j.data?.logs) && j.data.logs.length > 0 && j.data.players !== undefined) {
+          rep.logsValid++;
+        } else {
+          renameSync(p, join(qdir, `log-${f}`));
+          rep.logsBad++;
+        }
+      } catch {
+        renameSync(p, join(qdir, `log-${f}`));
+        rep.logsBad++;
+      }
+    }
+  }
+  const infosDir = join(CACHE, 'infos');
+  if (existsSync(infosDir)) {
+    for (const f of readdirSync(infosDir)) {
+      const p = join(infosDir, f);
+      try {
+        const j = JSON.parse(readFileSync(p, 'utf8')) as { status?: number | string; data?: unknown };
+        if (String(j.status) === '1' && j.data !== undefined) {
+          rep.infosValid++;
+        } else {
+          renameSync(p, join(qdir, `info-${f}`));
+          rep.infosBad++;
+        }
+      } catch {
+        renameSync(p, join(qdir, `info-${f}`));
+        rep.infosBad++;
+      }
+    }
+  }
+  logEvent({ ev: 'verify', ...rep });
+  return rep;
+}
+
+/** STATUS.md：总量 + state + 最近事件，每轮守护循环重写。 */
+function writeStatus(st: State, extra: Record<string, unknown>): void {
+  const cnt = (d: string): number => (existsSync(d) ? readdirSync(d).length : 0);
+  const tables = existsSync(join(CACHE, 'tables.jsonl'))
+    ? readFileSync(join(CACHE, 'tables.jsonl'), 'utf8').split('\n').filter((l) => l.trim() !== '').length
+    : 0;
+  const players = existsSync(join(CACHE, 'players.json'))
+    ? (JSON.parse(readFileSync(join(CACHE, 'players.json'), 'utf8')) as string[]).length
+    : 0;
+  const tail = existsSync(PROGRESS)
+    ? readFileSync(PROGRESS, 'utf8').split('\n').filter((l) => l.trim() !== '').slice(-12)
+    : [];
+  const md = [
+    '# BGA 拉取状态页（守护进程自动重写）',
+    '',
+    `- 更新时间：${new Date().toISOString()}`,
+    `- 玩家 ${players} | 桌摘要 ${tables} | infos ${cnt(join(CACHE, 'infos'))} | logs ${cnt(join(CACHE, 'logs'))}（含真死标记）`,
+    `- 已枚举玩家 ${st.donePlayers.length}/${players.length} | 今日日志 ${st.logCount} | 日志限额日 ${st.logLimitDate ?? '-'} | 隔离区 ${cnt(join(CACHE, 'quarantine'))}`,
+    ...Object.entries(extra).map(([k, v]) => `- ${k}：${String(v)}`),
+    '',
+    '## 最近事件（progress.jsonl 尾部）',
+    '',
+    ...tail.map((l) => `\`${l}\``),
+    '',
+  ];
+  writeFileSync(join(CACHE, 'STATUS.md'), md.join('\n'));
+}
+
+/** 日循环守护：ranking→games→logs→export→verify→（触限额则睡到 UTC 次日，否则 30min 一轮）。
+ *  每相位独立 try/catch，单相位失败不影响后续相位与下一轮；cookie 每轮重读。 */
+async function phaseDaemon(args: Args, st: State): Promise<void> {
+  logEvent({ ev: 'daemon-start', pid: process.pid, delay: args.delay, logsMax: args.logsMax });
+  const msToNextUtcDay = (): number =>
+    new Date(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), new Date().getUTCDate() + 1, 0, 15)).getTime() - Date.now();
+  let cycle = 0;
+  for (;;) {
+    cycle++;
+    const t0 = Date.now();
+    try {
+      COOKIES = loadCookies();
+    } catch (e) {
+      logEvent({ ev: 'cookie-error', msg: e instanceof Error ? e.message : String(e) });
+      await sleep(10 * 60e3);
+      continue;
+    }
+    logEvent({ ev: 'cycle-start', cycle });
+    const run = async (name: string, fn: () => Promise<void> | void): Promise<void> => {
+      try {
+        await fn();
+        logEvent({ ev: 'phase-done', phase: name, ok: true });
+      } catch (e) {
+        logEvent({ ev: 'phase-done', phase: name, ok: false, msg: e instanceof Error ? e.message : String(e) });
+      }
+    };
+    // 顺序：logs 优先（每日复盘配额稀缺，先用掉）；ranking/games 是补齐型工作；
+    // export/verify 收尾（每轮产出最新蒸馏与校验报告）。
+    await run('logs', () => phaseLogs(args, st));
+    await run('ranking', () => phaseRanking(args, st));
+    await run('games', () => phaseGames(args, st));
+    await run('export', () => {
+      phaseExport();
+    });
+    await run('verify', () => {
+      phaseVerify();
+    });
+    const limited = st.logLimitDate === today();
+    const sleepMs = limited ? msToNextUtcDay() + Math.floor(Math.random() * 900e3) : 30 * 60e3;
+    writeStatus(st, {
+      cycle,
+      本轮耗时s: Math.round((Date.now() - t0) / 1000),
+      触限额: limited ? '是（睡到 UTC 次日）' : '否（30min 一轮）',
+      下次唤醒: new Date(Date.now() + sleepMs).toISOString(),
+    });
+    logEvent({ ev: 'cycle-done', cycle, limited, sleepMin: Math.round(sleepMs / 60e3) });
+    await sleep(sleepMs);
+  }
+}
+
+// ---------------------------------------------------------------------------
 
 async function main(): Promise<void> {
   const args = parseArgs();
@@ -568,6 +727,14 @@ async function main(): Promise<void> {
   }
   if (args.phase === 'export') {
     phaseExport();
+    return;
+  }
+  if (args.phase === 'verify') {
+    phaseVerify();
+    return;
+  }
+  if (args.phase === 'daemon') {
+    await phaseDaemon(args, st);
     return;
   }
   if (args.phase === 'all' || args.phase === 'ranking') await phaseRanking(args, st);

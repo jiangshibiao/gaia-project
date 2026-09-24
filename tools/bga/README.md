@@ -104,6 +104,30 @@ packet 结构：
 - 已知社区项目（限流/结构佐证）：liamdj/bga-replay-parser、HStrand/bga-tm-scraper、
   kamaradclimber/bga_to_bgg、oliverosz/bga-export-stats。
 
+## 无人值守（daemon + launchd，多天连续拉取）
+
+```bash
+# 手动单次校验/状态：
+npx vite-node tools/bga/bga-pull.ts --phase verify    # 数据有效性校验（坏档移 quarantine/）
+npx vite-node tools/bga/bga-pull.ts --phase status    # 缓存统计一行
+# 装守护（登录即起、崩溃 60s 内自动拉起、重启后自动恢复）：
+cp tools/bga/com.gaia.bga-pull.plist ~/Library/LaunchAgents/
+launchctl load ~/Library/LaunchAgents/com.gaia.bga-pull.plist
+# 卸载：
+launchctl unload ~/Library/LaunchAgents/com.gaia.bga-pull.plist
+rm ~/Library/LaunchAgents/com.gaia.bga-pull.plist
+```
+
+- `--phase daemon` 日循环：**logs 相位优先**（每日复盘配额稀缺先用掉，触限额即停当日段）
+  → ranking → games → export → verify → 睡觉（触限额睡到 UTC 次日 00:15 起抖，否则 30min 一轮）。
+  每相位独立 try/catch，单相位失败不影响后续；cookie 每轮重读（远程换 cookie 文件即生效）。
+- 进度与状态：`reference/bga-cache/progress.jsonl`（事件流）、`STATUS.md`（状态页，每轮重写）、
+  `daemon.log`（守护进程输出，>5MB 自动截尾）、`launchctl list | grep gaia`（在跑验证）。
+- 电脑息屏/睡眠：进程暂停，唤醒后自动继续；机器重启后登录即由 launchd 拉起
+  （注意：**需自动登录或至少登录一次**，LaunchAgent 在登录前不运行）。
+- 防重：PID 文件单实例；launchd KeepAlive + ThrottleInterval=60 兜底崩溃重启。
+- 环境变量可调：`BGA_DELAY`（默认 4000ms）、`BGA_LOGS_MAX`（默认 100000）。
+
 ## 与本项目的数据衔接
 
 - 蒸馏 `data/bga/tables.jsonl`：`{"id","d","pc","p":[[名字,分数,ELO]…],"lf"?,"ne"?}`。
