@@ -80,8 +80,13 @@ packet 结构：
 ```
 
 已知错误串（`{"status":"0","error":…}`）：
-- `"reached a limit"` — **每日复盘配额**（官方论坛 Tisaac 确认；2021 年有用户 ~80 局/日
-  触发）。脚本检测到即停当日日志段（state.logLimitDate），次日自动恢复。
+- `"reached a limit"` / `"你已经达到上限（replay）"` — **每日复盘配额**（官方论坛 Tisaac
+  确认；2021 年有用户 ~80 局/日 触发）。**中英文文案都可能返回**——脚本按
+  `isReplayLimit`（双语匹配）检测，触发即停当日日志段（state.logLimitDate），次日自动
+  恢复；只匹配英文会把整批限流桌误标死档（已有 1370 桌教训，清理后续拉成功）。
+- `"当前行动无效。请尝试重新加载该界面或者重新登陆。"`（feException / code 806）—
+  **会话级错误**：`X-Request-Token` 在运行中途轮换失效。脚本强制重抓 token 重试一次；
+  连续 3 次仍失败则停段（不标死、可续拉），绝非桌级死档（已有 805 桌误标教训）。
 - `"empty archive file"` / `"doesn't exist"` / `"Cannot find gamenots"` — 复盘已删，
   写死标记不重试。
 - `"Sorry, you need to be registered"` — 新账号限制。

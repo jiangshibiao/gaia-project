@@ -80,8 +80,9 @@ function saveState(st: State): void {
 let REQUEST_TOKEN: string | null = null;
 let COOKIES = '';
 
-async function ensureToken(): Promise<void> {
-  if (REQUEST_TOKEN !== null) return;
+async function ensureToken(force = false): Promise<void> {
+  if (REQUEST_TOKEN !== null && !force) return;
+  REQUEST_TOKEN = null;
   // 任一已登录页面都带 requestToken；抓不到时回退 TournoiEnLigneidt cookie 值（两者相同）
   const res = await fetch('https://boardgamearena.com/gamestats?game=gaiaproject', {
     headers: { 'User-Agent': UA, cookie: COOKIES },
@@ -126,8 +127,23 @@ async function call(url: string, delayMs: number, opts?: { xhr?: boolean }): Pro
   return { status: 0, body: '' };
 }
 
+/** BGA 会话级错误（requestToken 过期等）：feException / 当前行动无效 / code 806。 */
+function isSessionError(body: string): boolean {
+  return body.includes('当前行动无效') || body.includes('feException') || body.includes('"code":806');
+}
+
+/** 复盘日限额（中英文文案都可能返回）。 */
+export function isReplayLimit(err: string): boolean {
+  return /reached a limit|达到上限/i.test(err);
+}
+
 async function callJson<T>(url: string, delayMs: number): Promise<T | null> {
-  const { status, body } = await call(url, delayMs, { xhr: true });
+  let { status, body } = await call(url, delayMs, { xhr: true });
+  if (status === 200 && isSessionError(body)) {
+    // requestToken 可能中途轮换：强制刷新后重试一次（曾致整段 logs 大批假死标档）。
+    await ensureToken(true);
+    ({ status, body } = await call(url, delayMs, { xhr: true }));
+  }
   if (status !== 200) return null;
   try {
     return JSON.parse(body) as T;
@@ -404,6 +420,7 @@ async function phaseLogs(args: Args, st: State): Promise<void> {
     }
     const pending = pool.sort((a, b) => prio(a) - prio(b));
     console.log(`[logs] 本批 ${pending.length} 桌（今日已拉 ${st.logCount}/${args.logsMax}）`);
+    let nullStreak = 0;
     for (const t of pending) {
       if (st.logCount >= args.logsMax) {
         console.log(`[logs] 达今日自设上限 ${args.logsMax}，停`);
@@ -428,10 +445,20 @@ async function phaseLogs(args: Args, st: State): Promise<void> {
           `https://boardgamearena.com/archive/archive/logs.html?table=${t.tableId}&translated=true`,
           args.delay,
         );
-        if (r !== null && (r.data?.logs !== undefined || (typeof r.error === 'string' && /reached a limit/i.test(r.error)))) break;
+        if (r !== null && (r.data?.logs !== undefined || (typeof r.error === 'string' && isReplayLimit(r.error)))) break;
       }
-      if (r === null) continue;
-      if (typeof r.error === 'string' && /reached a limit/i.test(r.error)) {
+      if (r === null) {
+        // 连续空响应 = 会话级故障（cookie 失效等），停段等人工处理而非继续空转。
+        nullStreak++;
+        if (nullStreak >= 3) {
+          console.log('[logs] 连续 3 桌空响应，疑似会话失效，日志段停止（不标死，可续拉）');
+          stop = true;
+          break;
+        }
+        continue;
+      }
+      nullStreak = 0;
+      if (typeof r.error === 'string' && isReplayLimit(r.error)) {
         st.logLimitDate = today();
         saveState(st);
         console.log('[logs] 触发 BGA 每日复盘限额，今日日志段停止');
@@ -439,6 +466,16 @@ async function phaseLogs(args: Args, st: State): Promise<void> {
         break;
       }
       if (r.data?.logs === undefined) {
+        if (typeof r.error === 'string' && isSessionError(r.error)) {
+          // 刷新重试后仍是会话错误：按空响应计（停段保护），不标死。
+          nullStreak++;
+          if (nullStreak >= 3) {
+            console.log('[logs] 连续会话错误，日志段停止（不标死，可续拉）');
+            stop = true;
+            break;
+          }
+          continue;
+        }
         // 轮询两轮仍无：真死（replay deleted/empty archive）——写死标记避免重试
         writeFileSync(join(CACHE, 'logs', `${t.tableId}.json`), JSON.stringify({ dead: true, error: r.error ?? 'unknown' }));
         continue;
