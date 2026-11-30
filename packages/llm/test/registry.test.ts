@@ -8,11 +8,12 @@ describe('agent registry', () => {
     expect(specs).toContain('builtin:random');
     expect(specs).toContain('builtin:first-legal');
     expect(specs).toContain('builtin:heuristic');
+    expect(specs).toContain('builtin:eval');
   });
 
-  it('DEFAULT_SPEC 指向 heuristic2 插件', () => {
-    expect(DEFAULT_SPEC).toBe('builtin:heuristic2');
-    expect(resolveAgentPlugin(DEFAULT_SPEC).meta.name).toBe('heuristic2');
+  it('DEFAULT_SPEC 指向快速纯估价 eval 插件', () => {
+    expect(DEFAULT_SPEC).toBe('builtin:eval');
+    expect(resolveAgentPlugin(DEFAULT_SPEC).meta.name).toBe('eval');
   });
 
   it('rejects unknown specs', () => {

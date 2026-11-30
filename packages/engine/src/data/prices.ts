@@ -165,6 +165,12 @@ export const FREE_CONVERSIONS: Record<FreeConversionId, FreeConversionDef> = {
   'k-c': { id: 'k-c', cost: { knowledge: 1 }, gain: { credits: 1 }, faction: null },
   'o-c': { id: 'o-c', cost: { ore: 1 }, gain: { credits: 1 }, faction: null },
   'o-t': { id: 'o-t', cost: { ore: 1 }, gain: { powerToken: 1 }, faction: null },
+  'taklons-pw3-3c': {
+    id: 'taklons-pw3-3c',
+    cost: { power: 3 },
+    gain: { credits: 3 },
+    faction: 'taklons',
+  },
   'nevlas-pw-k': {
     id: 'nevlas-pw-k',
     cost: { powerTokenFromBowl3: 1 },

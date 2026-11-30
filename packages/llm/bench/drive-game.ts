@@ -83,17 +83,12 @@ export function rankOf(
   chosen: Action,
 ): { rank: number; top: Action } {
   const scored = legal
-    .map((action, index) => ({ action, index, score: scoreAction(state, player, action) }))
-    .sort(
-      (a, b) =>
-        b.score - a.score ||
-        stableStringify(a.action).localeCompare(stableStringify(b.action)) ||
-        a.index - b.index,
-    );
+    .map((action, index) => ({ action, index, score: scoreAction(state, player, action), key: stableStringify(action) }))
+    .sort((a, b) => b.score - a.score || a.key.localeCompare(b.key) || a.index - b.index);
   let rank = scored.findIndex((x) => x.action === chosen);
   if (rank === -1) {
     const key = stableStringify(chosen);
-    rank = scored.findIndex((x) => stableStringify(x.action) === key);
+    rank = scored.findIndex((x) => x.key === key);
   }
   return { rank, top: scored[0]!.action };
 }

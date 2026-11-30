@@ -12,7 +12,7 @@
  * MineOptions（power2/power6/booster4/booster5/ship-terraform-step/techlf1/fedlf3/fedlf4
  * 等带免费 terraform 步、临时射程、免矿费、无限射程或免 gaiaformer 的建矿
  * 入口共用，枚举与 apply 必须传同一组值）：
- * - freeTerraformSteps：前 N 步 terraform 免费（免费步不触发 score1）；
+ * - freeTerraformSteps：前 N 步 terraform 免费（score1/advtechlf6 仍按全步计，参考实现）；
  * - tempRange：本次行动临时射程加成（booster5 +3、gleens-range +2、ship-range3 +3 等）；
  * - waiveMineCost：免矿费 1o+2c（fedlf3/fedlf4/techlf1）；
  * - unlimitedRange：无限射程（fedlf3；terraform 与 Gaia 居住费照付）；
@@ -54,7 +54,7 @@ export interface MineTarget {
   kind: 'normal' | 'asteroid' | 'lantids';
   planet: PlanetType;
   terraformSteps: number;
-  /** 扣除免费步后的付费步数（触发 score1 的步数）。 */
+  /** 扣除免费步后的矿石计费步数；score1/advtechlf6 另按 terraformSteps 全量计。 */
   paidTerraformSteps: number;
   ore: number;
   credits: number;

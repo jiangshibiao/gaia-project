@@ -51,7 +51,9 @@ tool use 强制 `choice_index`，候选全部来自引擎枚举的合法行动�
   棋理：收入 NPV（随剩余轮数衰减）、回合计分板匹配、对手充能邀约惩罚、联邦
   潜力、terraform 折扣/射程/研究轨里程碑、助推器「新−旧」差值与 pass 节奏
   惩罚等。`prescreen` 供 LLM 预筛，`HeuristicAgent`（Top-1、确定性 tie-break）
-  是降级兜底与 bench 基线，同时注册为内置插件 `builtin:heuristic`（DEFAULT_SPEC）。
+  是降级兜底与 bench 基线。默认对局插件为 `builtin:eval`（单步真实结算 + 局面估值，
+  无自我深搜）；`builtin:heuristic2` 保留作深度搜索对照，`builtin:heuristic` 保留作
+  LLM 预筛与旧基线。资源价格与 VP 全局统一，种族只异化特殊行动权重。
 - **成本说明**：设置 `ANTHROPIC_API_KEY` 后每次 AI 决策约 **$0.005–0.01**
   （按用量计费），一局含 AI 座位的对局约 **$0.3–0.8**（视人数与局长）；
   未设置时 AI 纯本地启发式运行，零成本。

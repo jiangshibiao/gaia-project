@@ -35,10 +35,10 @@ import { PROTOCOL_VERSION, actorOf, filterStateFor } from '@gaia/protocol';
 import type { ClientMessage, GameRecord, ServerMessage } from '@gaia/protocol';
 import { applyAction, enumerateActions, newGame } from '@gaia/engine';
 import type { Action, FactionId, GameConfig, PlayerIndex } from '@gaia/engine';
-import { DEFAULT_SPEC, agentFactoryFromSpec, listAgentPlugins, pickFactionByStrength } from '@gaia/llm';
+import { DEFAULT_SPEC, agentFactoryFromSpec, listAgentPlugins, pickFactionByStrength, pickFactionForBoard } from '@gaia/llm';
 import type { DecidingAgent, Difficulty } from '@gaia/llm';
 import { RoomError, RoomManager, toRoomState, type Room, type Seat } from './rooms.js';
-import { DraftError, applyDraftPick, draftFactionPool } from './draft.js';
+import { DraftError, applyDraftPick, draftFactionPool, draftPickableFactions } from './draft.js';
 import { GameSession, SessionError, generateGameId, type SessionSeat } from './session.js';
 import { findGameById, findSeatByToken, listActions, listSeats, openDb, type Db } from './db/repo.js';
 
@@ -375,8 +375,8 @@ export async function createGameServer(options: GameServerOptions): Promise<Game
 
   /**
    * draft 阶段的 AI 驱动：startGame/draft_pick/draft_bid/resume 后触发（幂等）。
-   * AI 策略：按 FACTION_STRENGTH 强度表（@gaia/llm，base/LF 分表）选可用池中
-   * 最强族；auction 出价 0 持有、从不抬价（被挤后轮到它时重新选最强空闲族——
+   * AI 策略：按 FACTION_STRENGTH 基础强度 + 当前轮次/终局板块适配选族；
+   * auction 出价 0 持有、从不抬价（被挤后轮到它时重新选最高评分的空闲族——
    * 18/14 族池大于人数，空闲族恒存在）。任何未预期异常 → 取首个可用族兜底，
    * draft 永不卡死。
    */
@@ -393,15 +393,18 @@ export async function createGameServer(options: GameServerOptions): Promise<Game
         if (seat === null || seat === undefined || !seat.isAI) break;
         const lostFleet = room.config.lostFleet ?? true;
         const pool = draftFactionPool(lostFleet);
+        const available = draftPickableFactions(draft);
         try {
-          const faction = pickFactionByStrength(draft.available, lostFleet ? 'lostFleet' : 'base');
+          const faction = room.preview !== null
+            ? pickFactionForBoard(available, room.preview)
+            : pickFactionByStrength(available, lostFleet ? 'lostFleet' : 'base');
           if (faction === undefined) break; // 防御：理论不可达
           applyDraftPick(draft, pool, actor, faction);
           broadcastDraftState(room);
         } catch (err) {
           console.error(`[ai] driveDraftAI 未预期异常（room=${room.code} seat=${actor}），取首个可用族兜底`, err);
           try {
-            const fallback = draft.available[0];
+            const fallback = available[0];
             if (fallback === undefined) break;
             applyDraftPick(draft, pool, actor, fallback);
             broadcastDraftState(room);

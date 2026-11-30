@@ -721,7 +721,8 @@ export type FreeConversionId =
   | 'terrans-gaia-o' // 3pw→1o
   | 'terrans-gaia-k' // 4pw→1k
   | 'terrans-gaia-c' // 1pw→1c
-  | 'nevlas-pw2-2c'; // Nevlas PI：2pw→2c（便利兑换，1 token 当 2 不找零）
+  | 'nevlas-pw2-2c' // Nevlas PI：2pw→2c（便利兑换，1 token 当 2 不找零）
+  | 'taklons-pw3-3c'; // Taklons：3pw→3c（脑石可按 3 点一次支付）
 
 /** 设置/响应行动。 */
 export type SetupAction =

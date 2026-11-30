@@ -5,7 +5,7 @@
  * reference/gaia-engine/src/engine.ts finalScoringPhase）+ 每轨 L3/L4/L5
  * 各 +4vp + floor((o+c+k)/3)vp。
  */
-import type { GameState, HexState, PlayerIndex } from './types.js';
+import type { GameState, HexState, PlayerIndex, PlayerState } from './types.js';
 import type { HexKey } from './hex.js';
 import { hexDistance, parseHexKey } from './hex.js';
 import { colonizedHexes, playerBuildings } from './map.js';
@@ -13,6 +13,16 @@ import { FINAL_RANK_VP, FINAL_SCORING, type FinalCondition } from './data/scorin
 import { BUILDING_POWER_VALUE } from './data/prices.js';
 import { addVp, burnPower, MAX_CREDITS, MAX_ORE, spendablePower } from './state.js';
 import type { CountUnit } from './data/rewards.js';
+
+/** 自动烧脑、III 区换钱与 QIC 换矿后的资源 VP；不修改输入玩家。 */
+export function finalResourceVp(p: PlayerState): number {
+  const after = { ...p, resources: { ...p.resources }, power: { ...p.power }, powerStats: { ...p.powerStats } };
+  const burnable = Math.floor((after.power.bowl2 + (after.power.brainstone === 'bowl2' ? 1 : 0)) / 2);
+  for (let i = 0; i < burnable; i++) burnPower(after);
+  const credits = Math.min(MAX_CREDITS, after.resources.credits + spendablePower(after));
+  const ore = Math.min(MAX_ORE, after.resources.ore + after.resources.qic);
+  return Math.floor((ore + credits + after.resources.knowledge) / 3);
+}
 
 /** 地图上满足条件的己方 hex（own building / lantids 附加矿 / Lost Planet 卫星）。 */
 function ownHexes(state: GameState, idx: PlayerIndex): [HexKey, HexState][] {
@@ -143,7 +153,7 @@ export function countUnits(state: GameState, idx: PlayerIndex, unit: CountUnit):
   }
 }
 
-/** PI 与最近学院的距离（LF 终局板；缺任一不得分 = 0）。 */
+/** PI 与最远学院的距离（LF 终局板；缺任一不得分 = 0）。 */
 function piAcademyDistance(state: GameState, idx: PlayerIndex): number {
   let piHex: HexKey | null = null;
   const academies: HexKey[] = [];
@@ -187,7 +197,7 @@ export function finalCount(state: GameState, idx: PlayerIndex, condition: FinalC
     case 'satellite':
       return p.satellites + p.spaceStations;
     case 'asteroid':
-      return colonizedAsteroids(state, idx);
+      return countUnits(state, idx, 'asteroid');
     case 'deep-space':
       return colonizedDeepSpaceSectors(state, idx);
     case 'pi-academy-distance':
@@ -235,10 +245,9 @@ export function finalScoring(state: GameState): void {
     }
   }
 
-  // 3. 终局资源结算（参照参考引擎 finalResourceHandling）：
-  // burn（II 区 2→1 到 III 区）→ III 区 power 按 spendablePower 换 credits
-  // （token 回 I 区，brainstone 回 I 区）→ qic 1:1 换 ore → 每 3 点 (o+c+k) +1vp。
+  // 3. 终局资源结算：转换后每 3 点 (o+c+k) +1vp。
   for (const p of state.players) {
+    const resourceVp = finalResourceVp(p);
     const pw = p.power;
     const burnable = Math.floor((pw.bowl2 + (pw.brainstone === 'bowl2' ? 1 : 0)) / 2);
     for (let i = 0; i < burnable; i++) {
@@ -257,10 +266,7 @@ export function finalScoring(state: GameState): void {
       p.resources.ore = Math.min(MAX_ORE, p.resources.ore + p.resources.qic);
       p.resources.qic = 0;
     }
-  }
-  for (const p of state.players) {
-    const r = p.resources;
-    addVp(p, Math.floor((r.ore + r.credits + r.knowledge) / 3));
+    addVp(p, resourceVp);
   }
 
   // 3. 结束

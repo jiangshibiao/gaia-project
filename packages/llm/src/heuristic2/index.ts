@@ -20,6 +20,9 @@ import { evalCtx } from './context.js';
 import { chooseWithLookahead, scoredActions } from './lookahead.js';
 import { chooseWithSearch, describeSearch } from './search.js';
 import { chooseWithSelfSearch } from './selfsearch.js';
+import { federationPlanBonus } from './federation-plan.js';
+import { chooseWithMcts, mctsWindowEnabled } from './mcts.js';
+import { adjustOpeningPlan, openingPlanApplies, type OpeningPlanId } from './opening-plan.js';
 
 export interface EvalPluginOptions {
   meta: AgentPluginMeta;
@@ -49,6 +52,7 @@ export function createEvalPlugin(opts: EvalPluginOptions): AgentPlugin {
     meta: opts.meta,
     create(): AgentInstance {
       let lastReason = `${opts.meta.name} ready`;
+      let openingPlan: OpeningPlanId | null = null;
       return {
         decide(input: DecideInput): Action {
           const { state, seat, legal } = input;
@@ -60,9 +64,28 @@ export function createEvalPlugin(opts: EvalPluginOptions): AgentPlugin {
             return legal[0]!;
           }
           const ctx = evalCtx(state, seat, overrides);
-          const scored = scoredActions(ctx, legal);
+          let scored = scoredActions(ctx, legal);
+          if (state.pending?.kind === 'charge') {
+            const top = scored[0]!;
+            lastReason = `${opts.meta.name}: 充能响应 ${top.action.type} score=${top.score.toFixed(1)}`;
+            return top.action;
+          }
+          if (ctx.cfg.lookahead.openingPlan && openingPlanApplies(state, ctx.cfg.lookahead.openingPlanFederationScoring)) {
+            const adjusted = adjustOpeningPlan(state, seat, openingPlan, scored,
+              ctx.cfg.lookahead.openingPlanEconomy, ctx.cfg.lookahead.openingPlanMineSpread);
+            openingPlan = adjusted.plan;
+            scored = adjusted.scored;
+          }
           const top = scored[0]!;
-          if (!ctx.cfg.lookahead.enabled && !ctx.cfg.search.enabled) {
+          const selfSearchWindow = ctx.cfg.selfSearch.maxRound === 0 || (
+            state.round <= ctx.cfg.selfSearch.maxRound && (
+              ctx.cfg.selfSearch.setupMode === 'only'
+                ? state.phase === 'setup'
+                : (state.phase === 'action' && state.pending === null && state.turnHold === null) ||
+                  (ctx.cfg.selfSearch.setupMode === 'also' && state.phase === 'setup')
+            )
+          );
+          if (!ctx.cfg.lookahead.enabled && !ctx.cfg.search.enabled && !ctx.cfg.mcts.enabled && !(ctx.cfg.selfSearch.enabled && selfSearchWindow)) {
             lastReason =
               `${opts.meta.name} 静态 Top-1: ${top.action.type} score=${top.score.toFixed(1)}` +
               (scored[1] !== undefined
@@ -70,7 +93,17 @@ export function createEvalPlugin(opts: EvalPluginOptions): AgentPlugin {
                 : '');
             return top.action;
           }
-          if (ctx.cfg.selfSearch.enabled) {
+          if (
+            mctsWindowEnabled(state, ctx.cfg) &&
+            legal.some((a) => a.type === 'build-mine' || a.type === 'upgrade' || a.type === 'form-federation')
+          ) {
+            const result = chooseWithMcts(state, seat, scored, overrides);
+            lastReason =
+              `${opts.meta.name}: MCTS ${result.action.type} value=${result.value.toFixed(1)}` +
+              `（静态 ${result.staticScore.toFixed(1)}，模拟 ${result.nodes}）`;
+            return result.action;
+          }
+          if (ctx.cfg.selfSearch.enabled && selfSearchWindow) {
             const result = chooseWithSelfSearch(state, seat, scored, ctx.cfg, overrides);
             lastReason =
               `${opts.meta.name} 自我深搜: ${result.action.type} value=${result.value.toFixed(1)}` +
@@ -83,11 +116,19 @@ export function createEvalPlugin(opts: EvalPluginOptions): AgentPlugin {
             lastReason = `${opts.meta.name} 深搜: ${result.action.type} ${describeSearch(result, top)}`;
             return result.action;
           }
-          const result = chooseWithLookahead(ctx, scored, overrides);
+          const result = chooseWithLookahead(
+            ctx,
+            scored,
+            overrides,
+            ctx.cfg.federation.planWeight > 0
+              ? (next, action) => federationPlanBonus(next, seat, overrides, action)
+              : undefined,
+          );
           lastReason =
             `${opts.meta.name}: ${result.action.type} value=${result.value.toFixed(1)}` +
             `（静态 ${result.staticScore.toFixed(1)}${result.simulated ? '+前瞻' : ''}，` +
-            `静态 Top-1 ${top.action.type} ${top.score.toFixed(1)}）`;
+            `静态 Top-1 ${top.action.type} ${top.score.toFixed(1)}` +
+            (ctx.cfg.lookahead.openingPlan && openingPlanApplies(state, ctx.cfg.lookahead.openingPlanFederationScoring) && openingPlan !== null ? `，计划 ${openingPlan}` : '') + '）';
           return result.action;
         },
         explain(): string {

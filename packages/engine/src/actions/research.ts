@@ -28,7 +28,7 @@ import type { HexKey } from '../hex.js';
 import { minDistanceToAny } from '../map.js';
 import { RESEARCH_TRACKS } from '../data/research.js';
 import { FEDERATION_TOKENS } from '../data/federations.js';
-import { addVp, applyGain, player, spendResources } from '../state.js';
+import { addVp, applyGain, gainResources, player, spendResources } from '../state.js';
 import { onFederationFormed, onMineBuilt, onResearchAdvance } from '../triggers.js';
 import { makeChargeOffers } from './charge.js';
 import { rangeSources } from './mine.js';
@@ -153,6 +153,14 @@ function placeLostPlanet(state: GameState, idx: PlayerIndex, hexKey: HexKey | un
   }
   // 算一次"建矿"：计分触发 + 对手充能邀约。
   onMineBuilt(state, idx, { onGaiaPlanet: false, newSector, newPlanetType });
+  if (p.faction === 'geodens' && p.buildings.pi === 0 && newPlanetType && !p.geodensTriggered.includes('lost')) {
+    p.geodensTriggered.push('lost');
+    gainResources(p, { knowledge: 3 });
+  }
+  if (p.faction === 'darkanians' && p.buildings.pi === 0 && newSector && !p.darkaniansTriggered.includes(hex.sector)) {
+    p.darkaniansTriggered.push(hex.sector);
+    gainResources(p, { credits: 2, knowledge: 1 });
+  }
   return makeChargeOffers(state, idx, hexKey);
 }
 

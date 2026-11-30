@@ -3,6 +3,7 @@
  * 按 (GameState, seat) 缓存（WeakMap）——同一局面重复评分零成本。
  *
  * cfg 合并链：BASE_CFG →（lostFleet 时）LF_DELTA → 插件 overrides → 族 cfg 增量。
+ * 配置对象不可变，按 overrides 引用与族复用；带 overrides 的 ctx 本身仍不缓存。
  */
 import type { GameState, PlayerIndex, PlayerState } from '@gaia/engine';
 import {
@@ -30,6 +31,36 @@ export interface EvalCtx {
 }
 
 const CACHE = new WeakMap<GameState, Map<PlayerIndex, EvalCtx>>();
+const VARIANT_CFG_CACHE = new WeakMap<object, Map<Variant, Cfg>>();
+const FACTION_CFG_CACHE = new WeakMap<Cfg, Map<string, Cfg>>();
+
+function cachedVariantCfg(variant: Variant, overrides?: DeepPartial<Cfg>): Cfg {
+  if (overrides === undefined) return cfgForVariant(variant);
+  let byVariant = VARIANT_CFG_CACHE.get(overrides);
+  if (byVariant === undefined) {
+    byVariant = new Map();
+    VARIANT_CFG_CACHE.set(overrides, byVariant);
+  }
+  const hit = byVariant.get(variant);
+  if (hit !== undefined) return hit;
+  const cfg = cfgForVariant(variant, overrides);
+  byVariant.set(variant, cfg);
+  return cfg;
+}
+
+function cachedFactionCfg(base: Cfg, faction: string, delta?: DeepPartial<Cfg>): Cfg {
+  if (delta === undefined) return base;
+  let byFaction = FACTION_CFG_CACHE.get(base);
+  if (byFaction === undefined) {
+    byFaction = new Map();
+    FACTION_CFG_CACHE.set(base, byFaction);
+  }
+  const hit = byFaction.get(faction);
+  if (hit !== undefined) return hit;
+  const cfg = mergeCfg(base, delta);
+  byFaction.set(faction, cfg);
+  return cfg;
+}
 
 /** 剩余收入结算次数（与 v1 口径一致：round=1 → 5，round=6 → 0）。 */
 export function roundsLeftOf(state: GameState): number {
@@ -42,13 +73,13 @@ export function evalCtx(
   seat: PlayerIndex,
   overrides?: DeepPartial<Cfg>,
 ): EvalCtx {
-  let bySeat = CACHE.get(state);
-  if (bySeat === undefined) {
-    bySeat = new Map();
-    CACHE.set(state, bySeat);
-  }
-  // 带 overrides 的 ctx 不缓存（调参路径，量小）。
+  let bySeat: Map<PlayerIndex, EvalCtx> | undefined;
   if (overrides === undefined) {
+    bySeat = CACHE.get(state);
+    if (bySeat === undefined) {
+      bySeat = new Map();
+      CACHE.set(state, bySeat);
+    }
     const hit = bySeat.get(seat);
     if (hit !== undefined) return hit;
   }
@@ -56,9 +87,7 @@ export function evalCtx(
   if (me === undefined) throw new Error(`evalCtx: 非法座位 ${seat}`);
   const variant = state.config.lostFleet ? 'lostFleet' : 'base';
   const hooks = factionHooks(me.faction);
-  let cfg = cfgForVariant(variant, overrides);
-  const factionDelta = hooks.cfg?.(variant);
-  if (factionDelta !== undefined) cfg = mergeCfg(cfg, factionDelta);
+  const cfg = cachedFactionCfg(cachedVariantCfg(variant, overrides), me.faction, hooks.cfg?.(variant));
   const ctx: EvalCtx = {
     state,
     seat,
@@ -69,6 +98,6 @@ export function evalCtx(
     roundsLeft: roundsLeftOf(state),
     hooks,
   };
-  if (overrides === undefined) bySeat.set(seat, ctx);
+  bySeat?.set(seat, ctx);
   return ctx;
 }

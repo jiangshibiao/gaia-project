@@ -1,6 +1,7 @@
 # AGENTS.md — 盖亚计划数字实现（agent 工作指南）
 
-本文件是给后续 agent 的项目上下文与经验沉淀。修改本文件所述的任何约定时，请同步更新它。
+本文件是给后续 agent 的项目上下文与关键约束。修改本文件所述的任何约定时，请同步更新它。
+**详细实验过程、数据与负结果统一记录到 `docs/ai-evaluation-log.md`，不要在本文件追加实验流水账。**
 
 ## 项目概览
 
@@ -112,86 +113,108 @@ Etchelon/boardgamers viewer/uiqoo/Feuerland/BGG 等公开来源重建（约 300 
 ## 踩过的坑（方法论）
 
 - **随机命中型场景测试的脆弱性**：场景类测试一律**定向构造**（手术改状态），随机命中只用于"必然出现"的宽泛条件。
-- 后台起 server/web 等长驻任务必须 `disable_timeout`（600s 默认超时曾杀掉对局中的 server）。
+- 后台起 server/web 等长驻任务必须 `disable_timeout`（600s 默认超时曾杀掉对局中的 server）。中断后必须检查实际子进程和输出目录，不能只凭任务状态等待；遗留实验停止后不得复用非空输出目录。
 - **截图验证**：chrome headless（`--headless --screenshot --window-size --force-device-scale-factor=2`）+ preview.html（不进生产 bundle）是 UI 验收主路径。
 - **AI 驱动永不卡死**：driveAI 全 try/catch + legal[0] 兜底；agent.decide 对任何合法行动集必须返回合法行动（safeScore）。
 - **代客操作（ws 直连改对局）**：node 脚本连 ws://localhost:8430/ws，DB 读 seats 表 token → resume → submit_action/undo。stableStringify 合法性要求行动体与枚举逐字节一致；脚本必须逐步断言精确 seq 防旧消息混淆（undo 是单行动语义，多回合回退逐座位交替）。脚本放 `reference/harness/`。
 
 ## AI（heuristic2，v2 估价框架）
 
-默认 AI 是 `builtin:heuristic2`（registry DEFAULT_SPEC；v1 `builtin:heuristic` 保留作
-LLM 预筛/兜底与 bench 基线）。架构参照 BrassBirmingham 的 CFG + overrides 模式，
-代码在 `packages/llm/src/heuristic2/`：
+**完整实验历史与每个候选的证据见 `docs/ai-evaluation-log.md`。** 本节只记录当前生产约定。
 
-- `cfg.ts`：全部权重集中在 `BASE_CFG`（每个参数注明攻略/bench 来源）；**变体显式
-  区分**——`LF_DELTA` 仅在 `lostFleet=true` 时深合并。调参注入：`createEvalPlugin`
-  的 `tuneEnvVar: GAIA_TUNE_V2` 可注入 JSON 做消融。
-- `context.ts`：`evalCtx(state, seat)` 合并链 BASE→LF_DELTA→插件 overrides→族增量，
-  WeakMap 缓存（带 overrides 不缓存——调参路径）。
-- `values.ts`/`score.ts`：行动快评（纯函数不仿真，VP 等值）；分阶段权重（R1-2 经济
-  /R3-4 转化/R5-6 VP 冲刺）；回合计分板看本轮+下轮（下轮 nextRoundMult 折预期）。
-- `position.ts`：局面叶估值（已入账 VP + 库存×阶段权重 + 总收入 NPV + 研究轨里程碑
-  + 持有片折算 + 联邦重结算期望 + **终局计分零和位次期望**）。
-- `lookahead.ts`：按行动域 topK 剪枝 → applyAction(assumeLegal) 仿真 → 仍我方行动
-  则 +alpha×次动分 → +leafWeight×叶估值。仿真失败退回静态分。
-- `factions.ts`：种族插件 `FactionHooks { cfg(variant), adjustAction, adjustFinal }`；
-  `FACTION_STRENGTH` 按变体分表的 draft 强度表（server draft AI 已接线）。
+默认 AI 是 `builtin:eval`（registry DEFAULT_SPEC）；`builtin:heuristic2` 保留作深搜对照，
+`builtin:heuristic` 保留作 LLM 预筛/兜底与 bench 基线。代码在 `packages/llm/src/heuristic2/`：
 
-验证方法（指标 = **内战均分** + 对基线胜率；同代码镜像局必然完全重复，镜像只对
-异构对抗有意义）：
+- `cfg.ts`：权重集中在 `BASE_CFG`，`LF_DELTA` 只在 `lostFleet=true` 时深合并；
+  `GAIA_TUNE_V2` 可注入 JSON 消融。配置对象不可变；`context.ts` 合并链为 BASE→LF→插件 overrides→族增量。
+- `values.ts`/`score.ts`：行动快评（VP 等值），分阶段权重，回合计分板看本轮与下轮。
+- `position.ts`：局面叶估值（已入账 VP、库存、收入 NPV、研究里程碑、持有片、联邦重结算、
+  终局位次与发展潜力；LF 经济覆盖板按实际面计收入）。
+- `lookahead.ts`：按行动域 topK 剪枝 → 单步 `applyAction(assumeLegal)` 仿真 → 叶估值；
+  失败退回静态分。当前生产是**快速纯估价，不启用 MCTS/selfsearch，不增加通用 topK 或搜索预算**。
+- `factions.ts`：`FactionHooks { cfg(variant), adjustAction, adjustFinal }`；`FACTION_STRENGTH`
+  与 `factionBoardFit` 用于 draft。**资源单价、VP、研究和终局估价全局统一**，`FactionActionCfg`
+  只允许少量特殊行动/PI/布局/联邦配置，不按族另设 ore/knowledge/qic/power 价格。
+- `track-synergy.ts`：轨道价值综合终局条件、轮次计分、种族、推进片与具体高级片适配。
+- `agents/eval.ts`：生产配置的唯一权威来源。当前关键值：`mine.base=10`、`resources.spendPower=1.8`、
+  联邦禁入区惩罚 10、`rangePerStep=6` + 动态适配 0.75、AC2 额外 QIC 行动出口 1、
+  R1 建矿科技链机会成本 0.5、联邦资源标记净解锁增益 0.25、资源行动后新升级真实两段估价 1、
+  第 2/3 联邦簇额外潜力权重 0；调参用 `GAIA_TUNE_EVAL`。
+- 主要关闭项：`selfSearch.enabled=false`、`explore.actionUnlockMult=0`、
+  `federation.tripleShapeMult=0`、`federation.bridgeReadiness=0`、`futureShapeReadiness=0`、
+  `research.advancedApproachMult=0`、`tech.rangePassiveMult=0`、`leaf.firaksAbilityMult=0`。
+  其他消融默认值以 `cfg.ts`/`agents/eval.ts` 为准。
+- 旧的 `selfsearch.ts` 只作对照：只展开己方行动，对手占位；其深度与对手模型不是当前生产路线，
+  不把历史 selfsearch 的结果写成当前能力。
+
+### 当前生产结果与文档维护
+
+- 当前 4 人 LF、80 个去重随机种子的生产基线为 **89.415625 VP / 1.421875 普通联邦**；
+  人类对照目标为 **167.926 VP**，尚未达到。
+- 近期有效口径：R6 已 Pass 对手不收充能邀约；附加矿/Lost 按真实邀约所有者计数；
+  盖亚计划复用四族建矿收益。完整配对数据见实验记录。
+- 未完成的收入建矿实验已清理：两次小批均被中断，没有完整配对结论；配置、实现和对应测试已移除，
+  历史仅保留在实验记录中。当前没有后台跑批。
+- 不要重复已经证伪的路线：全局权重/固定日程/早 PI 门控、残差学习、通用资源桥、
+  多簇/形状固定加权、简单增加联邦或卫星价格、Lost 落点额外充能、R6 探索即时净差、
+  增加 topK 或通用深搜。具体实验边界和数值一律查实验记录，不凭记忆改参数。
+
+### 实验与验证约定
 
 ```bash
-# 内战均分（固定种族池，跨轮可比）：
-npx vite-node packages/llm/bench/run.ts --agents heuristic2,heuristic2,heuristic2,heuristic2 --games 10 --concurrency 8
-# 随机种族池（覆盖面）加 --factions random；base 变体加 --no-lf
-# 对抗基线：
-npx vite-node packages/llm/bench/run.ts --agents heuristic2,heuristic,heuristic2,heuristic --games 10 --concurrency 8
+# 小批或固定池：
+npx vite-node packages/llm/bench/run.ts --agents eval,eval,eval,eval --games 10 --concurrency 8
+# 多进程随机种子（--no-lf 可测基础变体）：
+npx vite-node packages/llm/bench/run-shards.ts \
+  --agents eval,eval,eval,eval --games 40 --processes 4 \
+  --seed-base 1001 --factions random --mirror --out bench/out/run-large
+# 配对汇总：
+SUMMARY_ONLY=1 npx vite-node reference/harness/eval-bench-delta.ts \
+  bench/out/<candidate>/games.jsonl bench/out/<baseline>/games.jsonl
+# 生产改动后的标准验证：
+npm run typecheck && npm test && git diff --check
 ```
 
-v2 数据（4p LF 固定池）：内战均分 86.1（v1 为 50.6）、最高均值 105.0、联邦 3.6 个/局。
-与人类（150-200）的剩余差距：发展度（人均 15.6 pv vs 人类 ~26 pv）→ 联邦 0.9 个/人
-（人类 3 个）、高级片 ~0.1 个/人。已验证的调优结论（勿再走弯路）：
-
-- **前瞻与叶估值是主力**：关前瞻 −14 分；leafWeight 1.2 是峰值；alpha 0.5 优于 0.7；
-  候选 topK 加宽更差（Brass 同结论）。"富"叶估值优于去重叶估值（−9 分）。
-- **资源量纲 2.5/2.5/4（ore/knowledge/qic）是峰值**——社区交换表（3/3/4）对 AI 偏"抠"。
-- **leech 阶段倍率 early 1.4 / mid 1.1 / late 0.7 是峰值**——深搜已能较好处理充能时机。
-- **联邦凑组（分量感知，score.ts ownComponents）**：贴单分量给凸形（pv≤5 峰值）；
-  合并两个分量轻罚（0.5×pv）；新种子按 2 格桥接 pv 给凸形。**禁入区（已入联邦格+邻格）
-  不计入新组 pv**。孤立选址惩罚与 clusterMult>1 都伤扩张，勿加。已组联邦按满值组计入
-  潜力（否则深搜系统性拒绝组建）。
-- **联邦标记（values.ts federationTokenValue）**：绿面票稀缺敏感计价——无其他未翻
-  绿面票时按 advTicketExpectation 显著加价，已有票只 +1.5。L5 翻面门票 3+0.25×
-  资源面，L4 轨+可覆盖片在手时再 +6。
-- **第二座学院给惩罚**（6o+6c 极贵、AC2 无收入轨）；TS 给固定溢价（经济骨干+电力密度）。
-- 多簇联邦潜力 + deficitBoost、LF 飞船拉力（earlyShipBonus + vpDeficitPull）消融均拖分
-  且未推动目标行为——默认中性化（代码保留，消融位见 cfg 注释）。
-- bench 工具：`diagnose.ts`（终局面貌+行动直方图+机会vs选择+VP 构成+联邦组探测）、
-  `probe.ts`（指定座位逐决策 Top 候选+组 pv）；`GAIA_BENCH_FACTIONS` 可换固定池。
-
-深搜（selfsearch.ts，自我深搜"假设不碰撞"，**默认开启**）：
-
-- 只展开我的行动序列，对手占位（主阶段恒 pass——直接构造
-  `{type:'pass', booster: 供应[0]}`（不能续用同款，见 engine pass.ts）免枚举；
-  充能恒拒绝；setup/pending 取 legal[0]）。depth=4 + 根节点 0.8×最优+0.2×次优加权
-  （brittle plan 对冲）。depth5 紧帽抬下限压上限，不采用。
-- 成本主要在**每节点的 enumerateActions+静态评分**，任何"对手也要枚举"的设计都
-  不可行（max^n search.ts 弃用保留）；剪枝帽随层数衰减是必须的。
-- 提速方向：evaluateState 按 stableStringify 备忘、根候选帽收紧、预算按阶段自适应。
+- 先小批，再用独立随机种子扩样；按 **`seed + mirrored + seat`** 配对，不按文件下标。
+  `run.ts` 的 games.jsonl 是并发完成顺序，候选先取实际 seed 集再过滤基线。
+- **镜像只作确定性/一致性检查，不能当独立样本**；同代码镜像应逐座位与画像一致。
+  单个反事实、单个高分座位、单组正向或离线人类命中率都不能直接采纳。
+- 生产修改必须配定向回归；场景测试手术构造，不靠随机命中。跑批目录若已有汇总不得复用，
+  未完成任务不得按完整结果统计。
+- 全仓测试、类型检查通过后才可宣称完成；撤回候选须再做基线一致性 smoke，不能只看测试绿。
+- 工具：`diagnose.ts`（终局面貌/机会与 VP 构成）、`probe.ts`（逐决策候选）、
+  `trace.ts`/`report.ts`（发展画像与按族聚合）、`GAIA_DEBUG_EVAL_ERRORS=1`（评分异常诊断）。
+  非 LLM 路径的 `degraded: true` 是插件标记，不是评分失败。
 
 ## BGA 对局拉取
 
-- 脚本 `tools/bga/bga-pull.ts`（cookie 在 `~/Projects/credentials/bga-cookies.txt`，只按路径
-  读取，值不进对话/git）；原始 cache 在 `reference/bga-cache/`（gitignored），蒸馏产物在
-  `data/bga/`（git 跟踪）。统计：`bga-analyze.ts`（日志维度）/ `bga-stats.ts`（摘要维度）。
+- 脚本 `tools/bga/bga-pull.ts`。Cookie 使用凭据组 `web.bga-session-cookies`，通过
+  `~/Projects/credentials/bin/credential-run file` 临时提供并自动清理；值不进对话、文档或 git。
+  原始 cache 在 `reference/bga-cache/`（gitignored），蒸馏产物在 `data/bga/`（git 跟踪）。
+  统计：`bga-analyze.ts`（日志维度）/ `bga-stats.ts`（摘要维度）。
 - 经验：getRanking 可用；fetch 必须 20s 硬超时（undici 假死）；logs 段 200 桌/批；
-  复盘保留期 ~400 天；archive 生成异步需 12s/25s 两轮轮询才标死；会员硬限额宽。
-- 已验证的人类基准：联邦 3.22 个/人、研究 15.4 步/人（AI 目前约 1/4）。
+  复盘保留期约 400 天；archive 生成异步需 12s/25s 两轮轮询才标死。
+- LF 判定只信 tableinfos：`tools/bga/options.ts` 处理新版 `107=1` 关闭/`2` 开启及旧扁平 schema；
+  旧蒸馏 `lf:1` 不是选项值，缺 infos 归 unknown，不得据它把基础桌计入 LF。
+- 当前人类 LF 对照（78 个普通四人桌/312 座位）：均分约 **167.926 VP**、联邦约 3.57 个/人。
+  三联邦以上玩家首高级平均 R4.31、R3 前玩家率 23.9%，**不能把时间点或成功路线硬编成日程**。
+  样本用于发现机制；人类高分反事实与 AI 接管同桌结果不等于独立 benchmark。
+- BGA 同开局重建的关键约束：
+  - 地图用首个真实六角快照逐格覆盖；`args.map` 也可能是数组。`options[100]=12` 是随机图，
+    不得反解固定 SECTORS。玩家快照兼容 `args.player`、`args.players` 与紧随的 notifyUpdate。
+  - 研究/槽位统一 **terra/nav/int/gaia/eco/sci**；BGA 星球 9/10/11/12=transdim/lost/asteroid/proto，
+    140–149=Interspace（140–143 为船），211–218=深空 11–18。
+  - 14 张 BGA booster → 内部 4/5/1/2/3/6/7/8/9/10/lf1/lf2/lf3/lf4，
+    **不要按数字直等内部 ID**。高级片 preset 映射 10–24=advtech1–15、30–35=advtechlf1–6；
+    普通 humanState 遇高级片仍严格剔除。Tinkeroids/Moweyds 三种三步星球未重建时显式拒绝。
+  - 工具为 `reference/harness/bga-opening-restore.ts`；`BGA_PLAY=1` 可接管整局，
+    `BGA_AUDIT=1` 打印排序，`BGA_FORCE_FIRST_HEX=q,r` 只替换首个建矿。
+    首轮重建、行动枚举、字段映射与严格样本排除的细则及历史见实验记录。
 
 ## 待办/已知缺口
 
-- LLM 决策链已实现但需 ANTHROPIC_API_KEY 才启用（预筛仍走 v1 scoreAction）。
+- AI 优化目标：4 人 LF 随机种族均分达到 BGA 人类平均 **167.926 VP**（当前 89.415625）；
+  普通联邦朝 3–4 推进，前中期多拿科技片，前三个时代争取高级片，尽早三艘飞船，并兼顾轮次/终局适配。
+- LLM 决策链已实现，但需 `ANTHROPIC_API_KEY` 才启用（预筛仍走 v1 `scoreAction`）。
 - Solo Automa 未实现（项目不做单人）。
-- AI 优化 goal（暂停中）：联邦数朝 ≥3 推进；更详细的资源/收入/分数折算估价；LF 前期
-  上飞船优先度 + 登船 −5VP 在低分（<5 VP）场景的折扣优先。
-- BGA 拉取（进行中）：日志段收尾 → 恢复 500 玩家枚举 → 跑统计报告。
+- BGA 拉取：日志段收尾 → 恢复 500 玩家枚举 → 跑统计报告。

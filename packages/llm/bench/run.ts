@@ -29,6 +29,7 @@ import { createAgent } from '../src/agents/registry.js';
 import { LLMAgent, type Difficulty } from '../src/llm-agent.js';
 import { driveGame } from './drive-game.js';
 import { TraceWriter, gameRecord, type GameRecord } from './trace.js';
+import { summarize, summarizeProfiles } from './report.js';
 
 interface CliOptions {
   agentSpecs: string[];
@@ -44,7 +45,7 @@ interface CliOptions {
 }
 
 const DIFFICULTIES = new Set(['easy', 'normal', 'hard']);
-const PLUGIN_SPECS = new Set(['heuristic', 'heuristic2', 'random', 'first-legal']);
+const PLUGIN_SPECS = new Set(['eval', 'heuristic', 'heuristic2', 'random', 'first-legal']);
 
 /** bench 默认种族池（固定便于跨轮可比；镜像换边消除种族偏差）。 */
 const DEFAULT_FACTIONS: Record<number, FactionId[]> = {
@@ -192,45 +193,6 @@ interface GameTask {
   order: number[];
 }
 
-function summarize(records: GameRecord[], labels: string[]): void {
-  console.log('\n========== bench 汇总 ==========');
-  console.log(`总局数: ${records.length}`);
-  const unique = [...new Set(labels)];
-  for (const label of unique) {
-    let games = 0;
-    let wins = 0;
-    let vpSum = 0;
-    let marginSum = 0;
-    let degraded = 0;
-    let decisions = 0;
-    let input = 0;
-    let output = 0;
-    for (const r of records) {
-      r.seatLabels.forEach((l, seat) => {
-        if (l !== label) return;
-        games++;
-        if (r.winner === null) wins += 0.5;
-        else if (r.winner === seat) wins += 1;
-        const vp = r.vps[seat]!;
-        const others = r.vps.filter((_, i) => i !== seat);
-        vpSum += vp;
-        marginSum += vp - Math.max(...others);
-        degraded += r.degraded[seat]!;
-        decisions += r.decisions[seat]!;
-        input += r.usage[seat]!.inputTokens;
-        output += r.usage[seat]!.outputTokens;
-      });
-    }
-    console.log(
-      `${label}: 胜率 ${((wins / games) * 100).toFixed(1)}% (${wins}/${games})` +
-        ` | 平均VP ${(vpSum / games).toFixed(1)}` +
-        ` | 平均VP差 ${(marginSum / games).toFixed(1)}` +
-        ` | degraded ${((degraded / Math.max(1, decisions)) * 100).toFixed(1)}%` +
-        ` | token in=${input} out=${output}`,
-    );
-  }
-}
-
 async function main(): Promise<void> {
   const opts = parseArgs(process.argv.slice(2));
   const playerCount = opts.agentSpecs.length;
@@ -295,6 +257,7 @@ async function main(): Promise<void> {
   );
 
   summarize(records, labels);
+  summarizeProfiles(records);
 }
 
 main().catch((e: unknown) => {

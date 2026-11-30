@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 import {
   applyAction,
   mapNeighbors,
+  enumerateFederationShapes,
   FEDERATION_TOKENS,
   type Action,
   type BuildingType,
@@ -337,6 +338,25 @@ describe('联邦子集合并枚举（3+ 分量）', () => {
     expect(feds.some((f) => [...f.hexes].sort().join(',') === chainKey)).toBe(true);
     // 含 far 矿的超集形状一律不得存在
     expect(feds.every((f) => !f.hexes.includes(far))).toBe(true);
+  });
+
+  it('形状枚举缓存返回独立数组，调用方修改不会污染后续结果', () => {
+    const state = rig((s) => {
+      clearBuildings(s);
+      const [a, b, c] = findChain(s, 3);
+      put(s, a!, 'ts');
+      put(s, b!, 'ts');
+      put(s, c!, 'pi');
+    });
+    const first = enumerateFederationShapes(state, 0);
+    expect(first.length).toBeGreaterThan(0);
+    const second = enumerateFederationShapes(state, 0);
+    expect(second).toEqual(first);
+    expect(second).not.toBe(first);
+    expect(second[0]).not.toBe(first[0]);
+    first[0]!.planets.push(first[0]!.planets[0]!);
+    first[0]!.satellites.push(first[0]!.planets[0]!);
+    expect(enumerateFederationShapes(state, 0)).toEqual(second);
   });
 
   it('极小性保留"桥"：分量在连通要道上（去掉后卫星变多），pv 富余也不算多余', () => {

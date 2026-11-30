@@ -17,6 +17,7 @@ import {
   finalScoring,
   hexDistance,
   LF_INTERSPACE_FILL,
+  lostPlanetCandidates,
   lfDeepSpaceNotches,
   lfHolePositions,
   lfShipsFor,
@@ -693,6 +694,7 @@ describe('检查神器', () => {
     expect(next.board.ships.find((x) => x.id === 'twilight')!.artifacts).toHaveLength(1);
     expect(countUnits(next, 0, 'mine')).toBe(minesBefore + 1); // 视作一个矿
     expect(countUnits(next, 0, 'asteroid')).toBeGreaterThanOrEqual(1);
+    expect(finalCount(next, 0, 'asteroid')).toBe(countUnits(state, 0, 'asteroid') + 1);
     // 殖民星球类型计入 asteroid
     expect(p.colonizedPlanetTypes).toContain('asteroid');
   });
@@ -709,6 +711,7 @@ describe('检查神器', () => {
     expect(next.players[0]!.vp).toBe(vpBefore + 7); // 只有 7vp，无 proto 建矿 6vp
     expect(countUnits(next, 0, 'mine')).toBe(minesBefore + 1);
     expect(countUnits(next, 0, 'asteroid')).toBe(asteroidBefore);
+    expect(finalCount(next, 0, 'asteroid')).toBe(finalCount(state, 0, 'asteroid'));
     expect(next.players[0]!.colonizedPlanetTypes).toContain('proto');
   });
 
@@ -1146,6 +1149,35 @@ describe('LF 新种族', () => {
     const next = applyAction(state, a!);
     expect(next.players[0]!.research.nav).toBe(5);
     expect(next.players[0]!.federationTokens.find((t) => t.id === 'fedlf2')!.flipped).toBe(true);
+  });
+
+  it.each(['geodens', 'darkanians'] as const)('Navigation L5 Lost Planet 触发 %s 的殖民能力', (faction) => {
+    const state = rig((s) => {
+      const p = s.players[0]!;
+      p.faction = faction;
+      p.buildings.pi = 0;
+      p.research.nav = 4;
+      p.resources.knowledge = 4;
+      p.resources.qic = 15;
+      p.federationTokens = [{ id: 'fedlf2', flipped: false }];
+      s.board.roundScoring = [];
+    });
+    const target = lostPlanetCandidates(state, 0).find((candidate) =>
+      state.map[candidate.hex]!.sector !== 'interspace' && !state.players[0]!.colonizedSectors.includes(state.map[candidate.hex]!.sector),
+    )!;
+    const before = { ...state.players[0]!.resources };
+    const next = applyAction(state, { type: 'research', track: 'nav', flipToken: 'fedlf2', hex: target.hex });
+    const player = next.players[0]!;
+    expect(player.research.nav).toBe(5);
+    expect(next.map[target.hex]!.planet).toBe('lost');
+    if (faction === 'geodens') {
+      expect(player.resources.knowledge).toBe(before.knowledge - 1);
+      expect(player.geodensTriggered).toContain('lost');
+    } else {
+      expect(player.resources.credits).toBe(before.credits + 2);
+      expect(player.resources.knowledge).toBe(before.knowledge - 3);
+      expect(player.darkaniansTriggered).toContain(state.map[target.hex]!.sector);
+    }
   });
 });
 

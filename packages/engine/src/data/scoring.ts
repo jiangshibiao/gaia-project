@@ -11,7 +11,7 @@ import type { FinalTileId, ScoringTileId } from '../types.js';
 
 /** 回合计分触发时机。 */
 export type RoundScoringTrigger =
-  | 'terraform-step' // 每付费 terraform 步
+  | 'terraform-step' // 每 terraform 步（含免费步，参考实现）
   | 'research' // 每次研究推进
   | 'build-mine' // 每次建矿
   | 'form-federation' // 每次组建联邦（拿联邦标记）

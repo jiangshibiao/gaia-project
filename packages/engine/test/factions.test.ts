@@ -35,6 +35,28 @@ function passActionOf(state: GameState): Action {
 }
 
 describe('taklons / lantids / nevlas PI', () => {
+  it('taklons：正常枚举可用 III 区脑石按 3 点魔力换 3 钱', () => {
+    const state = rig(cfg('taklons', 'terrans'), (s) => {
+      s.currentPlayerIdx = 0;
+      s.players[0]!.power.bowl1 = 0;
+      s.players[0]!.power.bowl2 = 0;
+      s.players[0]!.power.bowl3 = 0;
+      s.players[0]!.power.brainstone = 'bowl3';
+    });
+    const action = legalOf(state).find(
+      (a) => a.type === 'free-conversion' && a.conversion === 'taklons-pw3-3c',
+    );
+    expect(action).toBeDefined();
+    expect(enumerateActions(state, 1).some(
+      (a) => a.type === 'free-conversion' && a.conversion === 'taklons-pw3-3c',
+    )).toBe(false);
+    const credits = state.players[0]!.resources.credits;
+    const next = applyAction(state, action!);
+    expect(next.players[0]!.resources.credits).toBe(credits + 3);
+    expect(next.players[0]!.power.brainstone).toBe('bowl1');
+    expect(next.players[0]!.power.bowl3).toBe(0);
+  });
+
   it('taklons PI：被动充能接受时 +1 power token（先拿后充）', () => {
     const state = rig(cfg('taklons', 'terrans'), (s) => {
       s.players[0]!.buildings.pi = 0;

@@ -15,6 +15,7 @@
 
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { lostFleetEnabled } from './options.js';
 
 const REPO = join(__dirname, '..', '..');
 const CACHE = join(REPO, 'reference', 'bga-cache');
@@ -42,19 +43,16 @@ function loadTables(): TableRec[] {
     .map((l) => JSON.parse(l) as TableRec);
 }
 
-/** 对没有 infos 的桌，从缓存 infos 补 lf 标记（export 时可能还没有）。 */
-function lfOf(id: string, rec: TableRec): 'lf' | 'base' | 'unknown' {
-  if (rec.lf === 1) return 'lf';
+/** LF 只信 tableinfos 的真实选项；旧蒸馏 lf 标记不能覆盖 options 的 1=关闭。 */
+function lfOf(id: string): 'lf' | 'base' | 'unknown' {
   const f = join(CACHE, 'infos', `${id}.json`);
   if (!existsSync(f)) return 'unknown';
   try {
     const info = JSON.parse(readFileSync(f, 'utf8')) as {
       data?: { options?: Record<string, { name: string; value: string }> };
     };
-    const on = Object.values(info.data?.options ?? {}).some(
-      (o) => /lost fleet|舰队/i.test(o.name) && o.value !== '0' && !/^off$/i.test(o.value),
-    );
-    return on ? 'lf' : 'base';
+    const lf = lostFleetEnabled(info);
+    return lf === null ? 'unknown' : lf ? 'lf' : 'base';
   } catch {
     return 'unknown';
   }
@@ -106,7 +104,7 @@ function main(): void {
   }
   const groups = new Map<string, GStat>();
   for (const t of tables) {
-    const lf = lfOf(t.id, t);
+    const lf = lfOf(t.id);
     const tag = t.th === 1 ? '/T锦标赛' : t.ar === 1 ? '/A竞技场' : '';
     const key = `${t.pc}p/${lf}${tag}`;
     const g = groups.get(key) ?? { games: 0, scoreSum: 0, scoreN: 0, maxSum: 0 };

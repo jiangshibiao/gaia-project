@@ -26,6 +26,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { lostFleetEnabled } from './options.js';
 
 const REPO_ROOT = join(__dirname, '..', '..');
 const CACHE = join(REPO_ROOT, 'reference', 'bga-cache');
@@ -382,10 +383,7 @@ async function phaseLogs(args: Args, st: State): Promise<void> {
       return null;
     }
   };
-  const isLf = (id: string): boolean =>
-    Object.values(infoOf(id)?.data?.options ?? {}).some(
-      (o) => /lost fleet|舰队/i.test(o.name) && o.value !== '0' && !/^off$/i.test(o.value),
-    );
+  const isLf = (id: string): boolean => lostFleetEnabled(infoOf(id)) === true;
   // 锦标赛（th_name）/ Arena（arena_after_game 非空）桌——用户：锦标赛数据最好。
   const tourneyKind = (id: string): 'th' | 'arena' | null => {
     const ps = infoOf(id)?.data?.result?.player ?? [];
@@ -539,8 +537,7 @@ function phaseExport(): void {
     .sort((a, b) => a.end - b.end)
     .map((t) => {
       const info = infoOf(t.tableId);
-      const opts = Object.values(info?.data?.options ?? {});
-      const lf = opts.some((o) => /lost fleet|舰队/i.test(o.name) && o.value !== '0' && !/^off$/i.test(o.value));
+      const lf = lostFleetEnabled(info) === true;
       const ps = info?.data?.result?.player ?? [];
       const elos = ps.map((p) => Number(p.rank_after_game));
       const arena = t.arena === true || ps.some((p) => p.arena_after_game != null || p.arena_points_win != null);

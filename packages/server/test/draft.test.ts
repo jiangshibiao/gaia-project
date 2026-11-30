@@ -11,6 +11,7 @@ import {
   applyDraftPick,
   createDraft,
   draftFactionPool,
+  draftPickableFactions,
   draftResult,
   drawTurnOrder,
 } from '../src/draft.js';
@@ -105,6 +106,18 @@ describe('friendly', () => {
     const a = makeDraft('auction', 3);
     pick(a, 0, 'nevlas');
     expect(() => pick(a, 1, 'itars')).toThrowError(/正反面/);
+  });
+
+  it('AI 候选与兜底排除正反面冲突，不改变 available 的协议口径', () => {
+    const d = makeDraft('friendly', 4);
+    pick(d, 0, 'lantids');
+    expect(d.available[0]).toBe('terrans');
+    const available = draftPickableFactions(d);
+    expect(available[0]).toBe('xenos');
+    expect(available).not.toContain('terrans');
+    expect(d.available).toContain('terrans');
+    pick(d, 1, available[0]!);
+    expect(d.currentActor).toBe(2);
   });
 });
 

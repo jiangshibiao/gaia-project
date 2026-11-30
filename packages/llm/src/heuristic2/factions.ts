@@ -1,10 +1,10 @@
 /**
  * 种族插件：同一套估价框架，族间差异以外挂 hook 表达。
  *
- * - cfg(variant)：本族 cfg 增量（深合并到变体 cfg 之上）——资源价值观差异
- *   （如 Nevlas 一切按充能折算、Taklons 脑石循环依赖充能）。
- * - adjustAction：通用行动分之后的族属修正（如 Geodens PI 后新类型 +3k、
- *   Gleens 盖亚矿 +2vp、Ivits 早联邦奖励）。
+ * - cfg(variant)：少量特殊行动 cfg 增量（PI/布局/联邦等）——资源单价、VP、
+ *   研究和终局计分始终使用全局主干，不按族另设价格。
+ * - adjustAction：通用行动分之后的族属修正（如 Ivits 早联邦奖励）；
+ *   Geodens 新类型与 Gleens/Space Giants 盖亚建矿收益统一在建矿评分中计算。
  * - adjustFinal：终局计分期望的族属修正（如 Lantids 寄生矿不计行星类型/盖亚、
  *   Ivits 终局全场最弱整体打折）。
  *
@@ -12,72 +12,68 @@
  * 很大——LF 里 Terrans 公认底层、Ivits/Xenos/Bescods/Firaks 上升）。
  * 数值是 0-10 的相对强度（BGG 高手段位出价与 LF 锦标赛后讨论的经验值）。
  */
+import { FINAL_SCORING, ROUND_SCORING } from '@gaia/engine';
 import type {
   Action,
+  FactionId,
   FinalCondition,
   GameState,
-  HexKey,
+  ResearchTrack,
+  RoundScoringTrigger,
 } from '@gaia/engine';
 import type { Cfg, DeepPartial, Variant } from './cfg.js';
 import type { EvalCtx } from './context.js';
 
+/** 种族只允许异化特殊行动权重；资源单价、VP、研究与终局计分一律走全局主干。 */
+export interface FactionActionCfg {
+  mine?: DeepPartial<Cfg['mine']>;
+  upgrade?: DeepPartial<Cfg['upgrade']>;
+  federation?: DeepPartial<Cfg['federation']>;
+  setup?: DeepPartial<Cfg['setup']>;
+  explore?: DeepPartial<Cfg['explore']>;
+}
+
+const PI_ECONOMY: FactionActionCfg = { upgrade: { piUnlock: 18 } };
+
 export interface FactionHooks {
-  /** 本族 cfg 增量（按变体给出；深合并到变体 cfg 之上）。 */
-  cfg?: (variant: Variant) => DeepPartial<Cfg>;
+  /** 本族特殊行动 cfg 增量（按变体给出；深合并到变体 cfg 之上）。 */
+  cfg?: (variant: Variant) => FactionActionCfg;
   /** 通用行动分之后的族属修正（返回新分）。 */
   adjustAction?: (score: number, action: Action, ctx: EvalCtx) => number;
+  /** 各研究入口共用的族属修正（返回新分）。 */
+  adjustResearch?: (score: number, track: ResearchTrack, newLevel: number, ctx: EvalCtx) => number;
   /** 终局计分单项期望的族属修正（返回新期望值）。 */
   adjustFinal?: (value: number, condition: FinalCondition, ctx: EvalCtx) => number;
 }
 
-/** 建矿目标行星类型辅助（adjustAction 内常用）。 */
-function minePlanet(state: GameState, hex: HexKey): string | undefined {
-  return state.map[hex]?.planet;
-}
-
 export const FACTION_HOOKS: Partial<Record<string, FactionHooks>> = {
-  // 脑石=每充能约 1o/3c：充能价值翻倍；知识/QIC 极贵（短板）；宁可烧 token
-  // 也要每轮用脑石 → burn 惩罚减轻。
+  // 脑石循环：被动充能行动适当加权、烧脑惩罚减轻；资源单价仍与全局一致。
   taklons: {
     cfg: () => ({
-      resources: { chargePower: 1.5, knowledge: 4, qic: 5 },
+      ...PI_ECONOMY,
+      setup: { nearOpponent: 4 },
+      mine: { leechPull: 2 },
     }),
-    adjustAction: (s, a) => (a.type === 'burn' ? s + 0.2 : s),
+    adjustAction: (s, a) => {
+      if (a.type === 'burn') return s + 0.2;
+      if (a.type === 'charge' && s > 0) return s * 1.25;
+      return s;
+    },
   },
-  // 隐形经济：一切资源按充能折算；4 充能片是命门；不上 nav 轨。
+  // 隐形经济：PI 的 III 区双倍 power 是核心，优先完成升级链；资源单价不异化。
   nevlas: {
     cfg: () => ({
-      resources: { chargePower: 1.2, powerToken: 2.5 },
-      research: { rangePerStep: 1.5 },
+      upgrade: { piUnlock: 25 },
     }),
   },
-  // 唯一自带 VP 引擎（盖亚星 2vp/颗）；拿不到 QIC 是致命约束。
-  gleens: {
-    cfg: () => ({
-      resources: { qic: 5 },
-      research: { rangePerStep: 4 }, // 必冲 nav2
-    }),
-    adjustAction: (s, a, ctx) => {
-      if (a.type === 'build-mine' && minePlanet(ctx.state, a.hex) === 'gaia') return s + 2;
-      return s;
-    },
-  },
+  // 唯一自带 VP 引擎（盖亚星 2vp/颗）；盖亚居住费与 QIC→矿由引擎结算。
+  gleens: {},
   // PI 后每种新行星类型 +3k（≈9 当量）；最需要行星类型/扇区终局。
   geodens: {
-    adjustAction: (s, a, ctx) => {
-      if (a.type !== 'build-mine') return s;
-      const me = ctx.me;
-      const piBuilt = me.buildings.pi === 0; // PI 已放上地图
-      const planet = minePlanet(ctx.state, a.hex);
-      if (
-        piBuilt &&
-        planet !== undefined &&
-        !(me.colonizedPlanetTypes as readonly string[]).includes(planet)
-      ) {
-        return s + 6; // +3k 净当量（通用 newPlanetType 已含基础进程）
-      }
-      return s;
-    },
+    cfg: (variant) => ({
+      ...PI_ECONOMY,
+      mine: { newPlanetType: variant === 'lostFleet' ? 5 : 4 },
+    }),
   },
   // 寄生矿不可升级、不计行星类型/盖亚 → 两类终局归零；寄生矿本身是蹭电/导航跳板。
   lantids: {
@@ -118,7 +114,6 @@ export const FACTION_HOOKS: Partial<Record<string, FactionHooks>> = {
   // 信用富余 → 信用贬值、ore 升值；机会主义经济族。
   'hadsch-hallas': {
     cfg: () => ({
-      resources: { credits: 0.8, ore: 3.3 },
       upgrade: { piUnlock: 3 }, // PI 绝不 R1 建（R2-4 对齐计分/能力）
     }),
   },
@@ -146,24 +141,20 @@ export const FACTION_HOOKS: Partial<Record<string, FactionHooks>> = {
       return s;
     },
   },
-  // 无 nav 轨，靠 gaiaformer 换 QIC 打 QIC 行动流；QIC 升值、gaiaformer 贬值。
+  // 无 nav 轨，靠 gaiaformer 换 QIC 打 QIC 行动流；特殊兑换由引擎枚举接入统一估价。
   baltaks: {
-    cfg: () => ({
-      resources: { qic: 4.5, gaiaformer: 2.5 },
-    }),
+    adjustResearch: (s, track, newLevel, ctx) =>
+      track === 'gaia' && newLevel === 2 && ctx.me.research.gaia === 1 && ctx.state.round <= 3
+        ? s + ctx.cfg.research.startingGaiaOption
+        : s,
   },
   // --- LF 新族 ---
   // 打高不打宽，科技轨 40+ 是标准画像。
   tinkeroids: {
     adjustAction: (s, a) => (a.type === 'research' ? s + 0.5 : s),
   },
-  // 全行星 1 步改造但无母星、盖亚星 2QIC、无改造科技来源 → nav/QIC 升值。
-  darkanians: {
-    cfg: () => ({
-      resources: { qic: 4.5 },
-      research: { rangePerStep: 4 },
-    }),
-  },
+  // 全行星 1 步改造但无母星、盖亚星 2QIC；PI 后新扇区建矿收益由统一模型计算。
+  darkanians: {},
   // 只玩 PI 开局+早联邦+高级片（3vp/联邦片可刷 42-48vp）。
   moweyds: {
     adjustAction: (s, a) => {
@@ -175,7 +166,6 @@ export const FACTION_HOOKS: Partial<Record<string, FactionHooks>> = {
   // 每轮免费 1 步改造；盖亚形成向；行星类型快。
   'space-giants': {
     adjustAction: (s, a, ctx) => {
-      if (a.type === 'build-mine' && minePlanet(ctx.state, a.hex) === 'gaia') return s + 1;
       if (a.type === 'start-gaia-project') return s + 1;
       return s;
     },
@@ -245,6 +235,62 @@ export function pickFactionByStrength<T extends string>(
     if (v > bestV) {
       bestV = v;
       best = f;
+    }
+  }
+  return best;
+}
+
+
+type BoardSynergy = Partial<Record<FinalCondition | RoundScoringTrigger, number>>;
+
+/** 终局项直接计分；轮次项每张按 0.5 折算，避免六张轮次板淹没种族基础强度。 */
+const FACTION_BOARD_SYNERGY: Partial<Record<FactionId, BoardSynergy>> = {
+  terrans: { gaia: 1.8, 'build-mine-gaia': 0.7 },
+  itars: { gaia: 1.6, 'build-mine-gaia': 0.7, research: 0.25 },
+  gleens: { gaia: 2.2, 'planet-type': 0.8, 'build-mine-gaia': 0.8, 'build-mine-new-planet-type': 0.25 },
+  'space-giants': { gaia: 1.2, 'planet-type': 0.6, 'build-mine-gaia': 0.6, 'terraform-step': 0.6 },
+  geodens: { 'planet-type': 2, sector: 0.8, 'deep-space': 0.5, 'build-mine-new-planet-type': 0.6, 'build-mine-new-sector': 0.35 },
+  darkanians: { 'planet-type': 2.2, sector: 0.8, 'deep-space': 0.8, 'build-mine-new-planet-type': 0.6, 'build-mine-new-sector': 0.4 },
+  lantids: { 'planet-type': -2, gaia: -2 },
+  xenos: { structure: 1.2, 'structure-fed': 0.8, sector: 0.4, 'build-mine': 0.45, 'build-mine-new-sector': 0.25 },
+  ambas: { structure: 0.8, 'structure-fed': 1.2, satellite: 0.7, 'terraform-step': 0.7, 'form-federation': 0.55 },
+  ivits: { structure: 0.5, 'structure-fed': 0.8, satellite: 2, 'form-federation': 0.65 },
+  moweyds: { 'structure-fed': 1.4, satellite: 0.5, 'pi-academy-distance': 1, 'form-federation': 0.65, 'upgrade-pi-academy': 0.45 },
+  bescods: { research: 0.65 },
+  tinkeroids: { research: 0.75, 'build-lab': 0.35 },
+  firaks: { research: 0.5, 'pi-academy-distance': 1, 'upgrade-ts': 0.25, 'build-lab': 0.45, 'upgrade-pi-academy': 0.3 },
+  'hadsch-hallas': { 'upgrade-ts': 0.35 },
+};
+
+/** 当前板块对某族的适配分；未知/中立项为 0。 */
+export function factionBoardFit(preview: GameState, faction: FactionId): number {
+  const synergy = FACTION_BOARD_SYNERGY[faction] ?? {};
+  let fit = 0;
+  for (const id of preview.board.finalScoring) {
+    const condition = FINAL_SCORING[id]?.condition;
+    if (condition !== undefined) fit += synergy[condition] ?? 0;
+  }
+  for (const id of preview.board.roundScoring) {
+    const trigger = ROUND_SCORING[id]?.trigger.on;
+    if (trigger !== undefined) fit += (synergy[trigger] ?? 0) * 0.5;
+  }
+  return fit;
+}
+
+/** draft 选族：基础强度 + 本局轮次/终局板块适配；同分保持强度表顺序。 */
+export function pickFactionForBoard<T extends FactionId>(
+  available: readonly T[],
+  preview: GameState,
+): T | undefined {
+  const variant: Variant = preview.config.lostFleet ? 'lostFleet' : 'base';
+  const table = FACTION_STRENGTH[variant];
+  let best: T | undefined;
+  let bestV = -Infinity;
+  for (const faction of available) {
+    const value = (table[faction] ?? 6) + factionBoardFit(preview, faction);
+    if (value > bestV) {
+      bestV = value;
+      best = faction;
     }
   }
   return best;

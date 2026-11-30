@@ -78,6 +78,18 @@ export function pairedFaction(faction: FactionId): FactionId | null {
   return null;
 }
 
+/** 当前可直接选取、不违反探索板正反面互斥的族。 */
+export function draftPickableFactions(state: DraftState): FactionId[] {
+  const held = new Set(state.turnOrder.flatMap((seat) => {
+    const faction = state.picks[seat]?.faction;
+    return faction === undefined ? [] : [faction];
+  }));
+  return state.available.filter((faction) => {
+    const pair = pairedFaction(faction);
+    return pair === null || !held.has(pair);
+  });
+}
+
 /** draft 可选种族全集：lostFleet 18 族，否则基础 14 族。 */
 export function draftFactionPool(lostFleet: boolean): FactionId[] {
   return lostFleet ? ALL_FACTION_IDS : ALL_FACTION_IDS.filter((f) => !LF_FACTION_IDS.has(f));

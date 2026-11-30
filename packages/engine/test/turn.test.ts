@@ -7,6 +7,7 @@ import {
   applyAction,
   BOOSTERS,
   FACTIONS,
+  finalResourceVp,
   RESEARCH_TRACKS,
   type Action,
   type GameConfig,
@@ -186,27 +187,7 @@ describe('终局计分', () => {
     const researchVp = (p: typeof p0Before): number =>
       Object.values(p.research).reduce((s, l) => s + (l >= 3 ? (l - 2) * 4 : 0), 0);
     // 终局资源结算后的资源 vp（burn → III 区换 credits → qic 换 ore，参照 score.ts）
-    const resourceVp = (p: typeof p0Before): number => {
-      const pw = { ...p.power };
-      const r = { ...p.resources };
-      const burnable = Math.floor((pw.bowl2 + (pw.brainstone === 'bowl2' ? 1 : 0)) / 2);
-      for (let i = 0; i < burnable; i++) {
-        if (pw.brainstone === 'bowl2' && pw.bowl2 >= 1) {
-          pw.bowl2 -= 1;
-          pw.brainstone = 'bowl3';
-        } else {
-          pw.bowl2 -= 2;
-          pw.bowl3 += 1;
-        }
-      }
-      const creditGain = pw.bowl3 + (pw.brainstone === 'bowl3' ? 3 : 0);
-      if (creditGain > 0) {
-        r.credits = Math.min(30, r.credits + creditGain);
-      }
-      r.ore = Math.min(15, r.ore + r.qic);
-      r.qic = 0;
-      return Math.floor((r.ore + r.credits + r.knowledge) / 3);
-    };
+    const resourceVp = (p: typeof p0Before): number => finalResourceVp(p);
     // pass 本身的 passVp（若旧 booster 带 passVp，按场上矿数等结算）
     const passVp = (p: typeof p0Before): number => {
       const def = p.booster !== null ? BOOSTERS[p.booster] : null;
@@ -227,5 +208,21 @@ describe('终局计分', () => {
     expect(next.players[1]!.vp).toBe(exp1);
     expect(next.winner).toEqual(next.players[0]!.vp >= next.players[1]!.vp ? [0] : [1]);
     expect(next.lastEvents).toContain('game-over');
+  });
+
+  it('终局资源函数覆盖 II 区、脑石、Nevlas 与上限，且不修改输入', () => {
+    const state = actionPhase(CONFIG_4P);
+    const ordinary = state.players[0]!;
+    ordinary.resources = { ore: 0, credits: 0, knowledge: 2, qic: 0 };
+    ordinary.power = { ...ordinary.power, bowl1: 0, bowl2: 2, bowl3: 0, brainstone: 'none' };
+    expect(finalResourceVp(ordinary)).toBe(1);
+
+    const nevlas = state.players[2]!;
+    nevlas.buildings.pi = 0;
+    nevlas.resources = { ore: 14, credits: 28, knowledge: 0, qic: 3 };
+    nevlas.power = { ...nevlas.power, bowl1: 0, bowl2: 1, bowl3: 2, brainstone: 'bowl2' };
+    const before = structuredClone(nevlas);
+    expect(finalResourceVp(nevlas)).toBe(15);
+    expect(nevlas).toEqual(before);
   });
 });

@@ -372,7 +372,9 @@ function minimizeSatellites(
  * Ivits 已有联邦时进入扩展模式：候选 = 已有联邦 + 新分量（≥1），
  * pv 阈值为 7X 且按扩展后全联邦建筑计算。
  */
-export function enumerateFederationShapes(state: GameState, idx: PlayerIndex): FederationShape[] {
+const FEDERATION_SHAPES_CACHE = new WeakMap<GameState, Map<PlayerIndex, FederationShape[]>>();
+
+function computeFederationShapes(state: GameState, idx: PlayerIndex): FederationShape[] {
   const p = state.players[idx]!;
   const fedHexes = existingFederationHexes(state, idx);
   const ivitsExtending = p.faction === 'ivits' && fedHexes.size > 0;
@@ -544,6 +546,21 @@ export function enumerateFederationShapes(state: GameState, idx: PlayerIndex): F
   }
 
   return shapes;
+}
+
+/** GameState 在引擎接口内不可变；缓存只共享计算结果，返回数组由调用方独立持有。 */
+export function enumerateFederationShapes(state: GameState, idx: PlayerIndex): FederationShape[] {
+  let bySeat = FEDERATION_SHAPES_CACHE.get(state);
+  if (bySeat === undefined) {
+    bySeat = new Map();
+    FEDERATION_SHAPES_CACHE.set(state, bySeat);
+  }
+  let cached = bySeat.get(idx);
+  if (cached === undefined) {
+    cached = computeFederationShapes(state, idx);
+    bySeat.set(idx, cached);
+  }
+  return cached.map((shape) => ({ planets: [...shape.planets], satellites: [...shape.satellites] }));
 }
 
 /** 枚举 form-federation 行动（形状 × 可拿标记；卫星费用负担得起的才枚举）。 */

@@ -22,8 +22,8 @@ export { BASE_CFG, LF_DELTA, cfgForVariant, mergeCfg } from './heuristic2/cfg.js
 export type { Cfg, DeepPartial, Phase, Variant } from './heuristic2/cfg.js';
 export { evalCtx } from './heuristic2/context.js';
 export type { EvalCtx } from './heuristic2/context.js';
-export { FACTION_HOOKS, FACTION_STRENGTH, factionHooks, pickFactionByStrength } from './heuristic2/factions.js';
-export type { FactionHooks } from './heuristic2/factions.js';
+export { FACTION_HOOKS, FACTION_STRENGTH, factionBoardFit, factionHooks, pickFactionByStrength, pickFactionForBoard } from './heuristic2/factions.js';
+export type { FactionActionCfg, FactionHooks } from './heuristic2/factions.js';
 export { evaluatePosition, evaluateState } from './heuristic2/position.js';
 export { LLMAgent, DIFFICULTY } from './llm-agent.js';
 export {

@@ -1,13 +1,11 @@
 /**
- * 自我深搜（假设不碰撞）：只展开"我"的行动序列，对手用占位填充
- * （主阶段恒 pass、充能恒拒绝、其他 pending/决胜取 legal[0]）——
- * 成本与人数无关，分支只有我自己的 topK。
+ * 自我深搜：只展开"我"的行动序列，分支只有我自己的 topK。
+ * 默认对手主阶段恒 pass、充能恒拒绝、其他 pending/setup 取 legal[0]；
+ * guided 消融则让对手用同一套单步前瞻真实行动，保留竞争又不展开对手分支。
  *
- * 与 max^n 的权衡：搜索里对手不抢东西（乐观偏差——我计划拿的星球/板/格
- * 在实际对局中可能被抢），用两层对冲缓解：
+ * 默认 pass 模型不抢东西（乐观偏差——我计划拿的星球/板/格可能被抢），用两层对冲：
  * - 根节点取「0.8×最优 + 0.2×次优」的加权值（brittle plan 降权）；
- * - 公共/限量资源（高级片/L5/行动格/联邦标记）在静态分里有抢占溢价
- *   （见 score.ts 的 contested 项——不抢下轮可能就没）。
+ * - 快速路径不展开对手抢板，公共/限量资源的竞争须由真实行动估值与专项审计校验。
  *
  * 叶估值 = evaluateState（仅我的视角，1 份评估而非 max^n 的 4 份）。
  */
@@ -21,7 +19,7 @@ import {
 import type { Cfg, DeepPartial } from './cfg.js';
 import { evalCtx } from './context.js';
 import { evaluateState } from './position.js';
-import { pruneCandidates, scoredActions, type ScoredAction } from './lookahead.js';
+import { chooseWithLookahead, pruneCandidates, scoredActions, type ScoredAction } from './lookahead.js';
 
 export interface SelfSearchResult {
   action: Action;
@@ -45,7 +43,7 @@ function actorOfState(state: GameState): PlayerIndex | null {
 
 /** 深搜内跳过回合完成闸：confirm-turn 是记账步骤（主行动后的免费兑换本就不建模），
  *  持闸时自动确认——保持深搜与设闸前的行动序列语义一致。 */
-function skipTurnHold(state: GameState, seat: PlayerIndex): GameState | null {
+export function skipTurnHold(state: GameState, seat: PlayerIndex): GameState | null {
   if (state.turnHold !== seat) return state;
   try {
     return applyAction(state, { type: 'confirm-turn' }, { assumeLegal: true });
@@ -54,48 +52,66 @@ function skipTurnHold(state: GameState, seat: PlayerIndex): GameState | null {
   }
 }
 
-/**
- * 对手占位推进一步：主阶段恒 pass（保留当前助推器），充能恒拒绝，
- * 其余（pending 决胜/setup）取 legal[0]。返回 null 表示无法推进（防御）。
- */
-function opponentFiller(state: GameState, actor: PlayerIndex): GameState | null {
-  const pending = state.pending;
-  if (pending?.kind === 'charge') {
+/** 对手推进一步；返回 null 表示推进失败（防御）。 */
+function opponentFiller(
+  state: GameState,
+  actor: PlayerIndex,
+  overrides: DeepPartial<Cfg> | undefined,
+  mode: Cfg['selfSearch']['opponentMode'],
+): GameState | null {
+  if (state.pending?.kind === 'charge') {
     try {
       return applyAction(state, { type: 'decline-charge' }, { assumeLegal: true });
     } catch {
       return null;
     }
   }
-  if (state.phase === 'action') {
-    // 恒 pass：从供应取第一块助推器（不能续用同款，见 engine pass.ts），
-    // 第 6 轮必须 null——直接构造，不做昂贵的合法行动枚举。
-    const booster = state.round >= 6 ? null : (state.board.boosters[0] ?? null);
+  if (state.turnHold === actor) {
+    try {
+      return applyAction(state, { type: 'confirm-turn' }, { assumeLegal: true });
+    } catch {
+      return null;
+    }
+  }
+  if (mode === 'pass' && state.phase === 'action') {
+    const currentBooster = state.players[actor]!.booster;
+    const booster = state.round >= 6
+      ? null
+      : (state.board.boosters.find((id) => id !== currentBooster) ?? null);
     try {
       return applyAction(state, { type: 'pass', booster }, { assumeLegal: true });
     } catch {
       return null;
     }
   }
-  // setup / 其他 pending：取 legal[0]。
   const legal = enumerateActions(state, actor);
   const first = legal[0];
   if (first === undefined) return null;
+  let action = first;
+  if (mode === 'guided') {
+    const ctx = evalCtx(state, actor, overrides);
+    action = chooseWithLookahead(ctx, scoredActions(ctx, legal), overrides).action;
+  }
   try {
-    return applyAction(state, first, { assumeLegal: true });
+    return applyAction(state, action, { assumeLegal: true });
   } catch {
     return null;
   }
 }
 
-/** 快进到我的下一个决策点（对手全部占位）；返回 null 表示推进失败/终局。 */
-function fastForwardToMe(state: GameState, seat: PlayerIndex): GameState | null {
+/** 快进到我的下一个决策点；返回 null 表示推进失败/终局。 */
+export function fastForwardToMe(
+  state: GameState,
+  seat: PlayerIndex,
+  overrides?: DeepPartial<Cfg>,
+  opponentMode: Cfg['selfSearch']['opponentMode'] = 'pass',
+): GameState | null {
   let s = state;
   for (let guard = 0; guard < 64; guard++) {
     const actor = actorOfState(s);
-    if (actor === null) return s; // 终局
+    if (actor === null) return s;
     if (actor === seat) return s;
-    const next = opponentFiller(s, actor);
+    const next = opponentFiller(s, actor, overrides, opponentMode);
     if (next === null) return null;
     s = next;
   }
@@ -107,6 +123,8 @@ interface SelfSearchState {
   budget: number;
   caps: readonly number[];
   myDepth: number;
+  nodeActionWeight: number;
+  opponentMode: Cfg['selfSearch']['opponentMode'];
   overrides: DeepPartial<Cfg> | undefined;
 }
 
@@ -143,13 +161,14 @@ function selfSearch(state: GameState, seat: PlayerIndex, myPly: number, st: Self
     // 我的下一个决策点。沿途状态取我的叶估值与递归值的较大者（行动序列
     // 任意前缀都可以是"停止规划"的选择）。
     const stillMe = actorOfState(s1) === seat;
-    const next = stillMe ? s1 : fastForwardToMe(s1, seat);
+    const next = stillMe ? s1 : fastForwardToMe(s1, seat, st.overrides, st.opponentMode);
     const here = evaluateState(s1, seat, st.overrides);
     let v: number;
     if (next === null) {
       v = here;
     } else {
-      v = Math.max(here, selfSearch(next, seat, myPly + 1, st));
+      const continuation = selfSearch(next, seat, myPly + 1, st) + c.score * st.nodeActionWeight;
+      v = Math.max(here, continuation);
     }
     if (v > best) best = v;
     if (st.nodes >= st.budget) break;
@@ -158,8 +177,9 @@ function selfSearch(state: GameState, seat: PlayerIndex, myPly: number, st: Self
 }
 
 /**
- * 自我深搜选行动：根候选各自深搜，根值 = 0.8×最优 + 0.2×次优
- * （对 brittle plan 的对冲——不碰撞假设下过于依赖单一路径的候选降权）。
+ * 自我深搜选行动：根值 = 深搜叶值 + rootActionWeight×根行动静态分，
+ * 再取 0.8×最优 + 0.2×次优（对 brittle plan 的对冲）。静态分同时用于候选剪枝，
+ * 因而选址/计分/联邦形状等即时判断不会被纯叶估值淹没。
  * 平局裁决：加权值降序 → 静态分降序（确定性）。
  */
 export function chooseWithSelfSearch(
@@ -176,6 +196,8 @@ export function chooseWithSelfSearch(
     budget: cfg.selfSearch.nodeBudget,
     caps: cfg.selfSearch.caps,
     myDepth: cfg.selfSearch.depth,
+    nodeActionWeight: cfg.selfSearch.nodeActionWeight,
+    opponentMode: cfg.selfSearch.opponentMode,
     overrides,
   };
   // 每个根候选的深搜值；随后做 top-2 加权。
@@ -190,9 +212,10 @@ export function chooseWithSelfSearch(
     }
     if (s1 === null) continue;
     const stillMe = actorOfState(s1) === seat;
-    const next = stillMe ? s1 : fastForwardToMe(s1, seat);
+    const next = stillMe ? s1 : fastForwardToMe(s1, seat, st.overrides, st.opponentMode);
     const here = evaluateState(s1, seat, overrides);
-    const v = next === null ? here : Math.max(here, selfSearch(next, seat, 1, st));
+    const deep = next === null ? here : Math.max(here, selfSearch(next, seat, 1, st));
+    const v = deep + c.score * cfg.selfSearch.rootActionWeight;
     valued.push({ c, v });
     if (st.nodes >= st.budget) break;
   }

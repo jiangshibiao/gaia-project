@@ -269,9 +269,10 @@ describe('prices', () => {
     expect(BOARD_ACTIONS.qic3.effect).toEqual({ kind: 'vp-per-planet-type', base: 3, perType: 1 });
   });
 
-  it('免费兑换全集（21 条）', () => {
-    expect(Object.keys(FREE_CONVERSIONS)).toHaveLength(21);
+  it('免费兑换全集（22 条）', () => {
+    expect(Object.keys(FREE_CONVERSIONS)).toHaveLength(22);
     expect(FREE_CONVERSIONS['pw4-q'].cost).toEqual({ power: 4 });
+    expect(FREE_CONVERSIONS['taklons-pw3-3c'].gain).toEqual({ credits: 3 });
     expect(FREE_CONVERSIONS['o-t'].gain).toEqual({ powerToken: 1 });
     expect(FREE_CONVERSIONS['xenos-o-t3'].powerTokenToBowl3).toBe(true);
     expect(FREE_CONVERSIONS['terrans-gaia-q'].gaiaPhaseOnly).toBe(true);

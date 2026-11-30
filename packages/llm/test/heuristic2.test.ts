@@ -15,9 +15,10 @@ import {
 import { createAgent } from '../src/agents/registry.js';
 import { BASE_CFG, LF_DELTA, cfgForVariant, mergeCfg } from '../src/heuristic2/cfg.js';
 import { evalCtx } from '../src/heuristic2/context.js';
-import { FACTION_STRENGTH, pickFactionByStrength } from '../src/heuristic2/factions.js';
+import { FACTION_STRENGTH, factionBoardFit, pickFactionByStrength, pickFactionForBoard } from '../src/heuristic2/factions.js';
 import { pruneCandidates, scoredActions } from '../src/heuristic2/lookahead.js';
 import { evaluateState } from '../src/heuristic2/position.js';
+import { mineBaseValue } from '../src/heuristic2/score.js';
 
 /** 当前应行动的玩家（与 engine playGame 同口径：pending 响应者 > turnHold 持闸 > setup 队首）。 */
 function actingPlayer(state: GameState): PlayerIndex {
@@ -95,15 +96,41 @@ describe('变体显式区分', () => {
     expect(evalCtx(baseState, 0).variant).toBe('base');
     expect(evalCtx(lfState, 0).cfg.mine.newPlanetType).not.toBe(evalCtx(baseState, 0).cfg.mine.newPlanetType);
   });
+
+  it('evalCtx：同 overrides 复用不可变配置，值与逐次深合并一致', () => {
+    const state = newGame({ playerCount: 2, seed: 1, factions: ['taklons', 'xenos'], lostFleet: true });
+    const overrides = { mine: { base: 11 } } as const;
+    const first = evalCtx(state, 0, overrides);
+    const second = evalCtx(state, 0, overrides);
+    expect(first.cfg).toBe(second.cfg);
+    expect(first.cfg).toEqual(second.cfg);
+    expect(first.cfg.mine.base).toBe(11);
+    expect(first.cfg.mine.leechPull).toBe(2);
+    expect(evalCtx(state, 0, { mine: { base: 11 } }).cfg).toEqual(first.cfg);
+    expect(evalCtx(state, 1, overrides).cfg.resources).toEqual(first.cfg.resources);
+  });
 });
 
 describe('种族插件', () => {
-  it('taklons 的充能价值高于默认（脑石循环）', () => {
+  it('种族共享资源主干，仅特殊行动配置异化（Taklons 充能布局/PI）', () => {
     const state = newGame({ playerCount: 2, seed: 1, factions: ['taklons', 'xenos'], lostFleet: true });
     const taklonsCtx = evalCtx(state, 0);
     const xenosCtx = evalCtx(state, 1);
     expect(taklonsCtx.me.faction).toBe('taklons');
-    expect(taklonsCtx.cfg.resources.chargePower).toBeGreaterThan(xenosCtx.cfg.resources.chargePower);
+    expect(taklonsCtx.cfg.resources).toEqual(xenosCtx.cfg.resources);
+    expect(taklonsCtx.cfg.mine.leechPull).toBeGreaterThan(xenosCtx.cfg.mine.leechPull);
+    expect(taklonsCtx.cfg.upgrade.piUnlock).toBeGreaterThan(xenosCtx.cfg.upgrade.piUnlock);
+  });
+
+  it('按族建矿覆盖不影响其他族或统一资源价格', () => {
+    const state = newGame({ playerCount: 2, seed: 1, factions: ['taklons', 'xenos'], lostFleet: true });
+    expect(mineBaseValue(evalCtx(state, 1))).toBe(5);
+    const tune = { mine: { factionBase: { xenos: 10 } } } as const;
+    const xenos = evalCtx(state, 1, tune);
+    const taklons = evalCtx(state, 0, tune);
+    expect(mineBaseValue(xenos)).toBe(10);
+    expect(mineBaseValue(taklons)).toBe(taklons.cfg.mine.base);
+    expect(xenos.cfg.resources).toEqual(taklons.cfg.resources);
   });
 
   it('强度表：覆盖 base 14 族与 LF 18 族；terrans 在 LF 显著贬值', () => {
@@ -116,6 +143,18 @@ describe('种族插件', () => {
     expect(['taklons', 'itars', 'ivits']).toContain(
       pickFactionByStrength(Object.keys(FACTION_STRENGTH.base), 'base'),
     );
+  });
+
+  it('板块适配只改变相近强度种族：盖亚板偏向 gleens，研究板偏向 tinkeroids', () => {
+    const state = newGame({ playerCount: 4, seed: 11, factions: ['terrans', 'xenos', 'geodens', 'itars'], lostFleet: true });
+    state.board.finalScoring = ['gaia', 'planetType'];
+    state.board.roundScoring = ['score6', 'score9', 'score3', 'score4', 'score5', 'score7'];
+    expect(factionBoardFit(state, 'gleens')).toBeGreaterThan(factionBoardFit(state, 'hadsch-hallas'));
+    expect(pickFactionForBoard(['hadsch-hallas', 'gleens'], state)).toBe('gleens');
+
+    state.board.finalScoring = ['structure', 'sector'];
+    state.board.roundScoring = ['score2', 'score1', 'score3', 'score4', 'score5', 'score7'];
+    expect(pickFactionForBoard(['nevlas', 'tinkeroids'], state)).toBe('tinkeroids');
   });
 });
 
@@ -156,6 +195,7 @@ describe('叶估值与剪枝', () => {
     const mines = pruned.filter((s) => s.action.type === 'build-mine');
     expect(mines.length).toBeLessThanOrEqual(k.mine);
     const frees = pruned.filter((s) => s.action.type === 'free-conversion');
-    for (const f of frees) expect(f.score).toBeGreaterThanOrEqual(-0.05);
+    expect(frees.length).toBeLessThanOrEqual(k.free);
+    expect(pruneCandidates(ctx, [{ action: { type: 'burn' }, index: 0, score: -1 }])).toHaveLength(0);
   });
 });

@@ -10,6 +10,7 @@
 
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { lostFleetEnabled } from './options.js';
 
 const CACHE = join(__dirname, '..', '..', 'reference', 'bga-cache');
 
@@ -59,9 +60,7 @@ function analyzeOne(id: string): GameStats | null {
     ? (JSON.parse(readFileSync(infoPath, 'utf8')) as TableInfo)
     : null;
   const players = info?.data?.result?.player ?? [];
-  const lf = Object.values(info?.data?.options ?? {}).some(
-    (o) => /lost fleet|舰队/i.test(o.name) && o.value !== '0' && !/^off$/i.test(o.value),
-  );
+  const lf = lostFleetEnabled(info) === true;
   const s: GameStats = {
     tableId: id,
     lf,
