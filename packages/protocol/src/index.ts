@@ -74,6 +74,15 @@ export interface AISeatConfig {
 export type FactionMode = 'friendly' | 'random' | 'auction';
 
 /**
+ * 含 AI 座位的自选种族（friendly）人机选族顺序（RoomConfig.aiFactionOrder，缺省 'alternating'）：
+ * - human-then-ai-random：真人先按顺位选好，AI 再从剩余可选族中按种子随机选取；
+ * - human-then-assign-ai：真人先按顺位选好，再由首个真人座位依次为每个 AI 指定种族；
+ * - ai-random-then-human：AI 先按种子随机选好，真人再按顺位从剩余可选族中选取；
+ * - alternating：按洗牌顺位人机轮流（AI 按强度 + 版图适配选族；纯真人房同原友好选取）。
+ */
+export type AIFactionOrder = 'human-then-ai-random' | 'human-then-assign-ai' | 'ai-random-then-human' | 'alternating';
+
+/**
  * 大厅房间配置。lostFleet 缺省 = true（本项目目标即含扩展）。
  * seed：可选自定义种子（缺省开局时 crypto 随机落地）；aiSeats：start_game 时按序
  * 填充空位，长度须 ≤ playerCount-1（create_room 校验，非法回 'invalid-config'）。
@@ -88,6 +97,8 @@ export interface RoomConfig {
   seed?: number;
   aiSeats?: AISeatConfig[];
   factionMode?: FactionMode;
+  /** 仅 friendly 且含 AI 座位时生效；缺省 'alternating'。 */
+  aiFactionOrder?: AIFactionOrder;
 }
 
 export interface SeatInfo {
@@ -146,6 +157,14 @@ export interface DraftState {
   available: FactionId[];
   finished: boolean;
   preview?: FilteredState;
+  /** 含 AI 时的选族顺序（缺省 'alternating'）。 */
+  aiOrder?: AIFactionOrder;
+  /** 各座位是否 AI（下标 = 座位号）；仅含 AI 房间下发。 */
+  aiSeats?: boolean[];
+  /** 实际选族先后序列（缺省 = turnOrder；人机分阶段时为人先/AI先排列）。 */
+  pickSequence?: PlayerIndex[];
+  /** aiOrder='human-then-assign-ai' 时，有权为当前 AI currentActor 选族的真人座位。 */
+  assigner?: PlayerIndex;
 }
 
 // ---------------------------------------------------------------------------

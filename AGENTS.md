@@ -10,7 +10,7 @@
 
 - `packages/engine`（`@gaia/engine`）：零依赖纯 TS 规则引擎。
 - `packages/protocol`（`@gaia/protocol`）：ws 消息类型（带版本号）+ `actorOf` + `filterStateFor`（仅剥 `rngState`，盖亚无隐藏信息）。
-- `packages/server`（`@gaia/server`）：权威 WebSocket 服务器（房间码/token/重连/SQLite 重放恢复/AI 座位/draft 选族）；快照带全量行动日志（`GameSession.actionLog` 与 actions 表同步）。
+- `packages/server`（`@gaia/server`）：权威 WebSocket 服务器（房间码/token/重连/SQLite 重放恢复/AI 座位/draft 选族）；快照带全量行动日志（`GameSession.actionLog` 与 actions 表同步）。玩家端 AI 固定显式传 `spec: 'builtin:eval'`（昵称 `AI-n · 估价`，不受服务器 LLM key 影响）；自选种族（friendly）含 AI 时由 `RoomConfig.aiFactionOrder` 决定人机顺序（先人后 AI 随机 / 先人后玩家代 AI 选（`DraftState.assigner` 代 `currentActor` 落子）/ 先 AI 随机后人选 / 顺位轮流，`DraftState.pickSequence` 独立于对局 `turnOrder`）。
 - `packages/web`（`@gaia/web`）：React + Vite 客户端，SVG 棋盘，原版美术素材。
 - `packages/llm`（`@gaia/llm`）：AI 层——AgentPlugin 插件契约 + registry + 启发式 v1/v2 + LLM 决策链 + bench。
 
@@ -123,6 +123,7 @@ Etchelon/boardgamers viewer/uiqoo/Feuerland/BGG 等公开来源重建（约 300 
 - 同一台机器上，Agent 启动的后台任务在所有会话和项目间共用上限，最多为物理 CPU 核数的一半，向下取整。本机 15 核，合计上限为 7。跑分、重放、测试与拟合共用额度，按实际并发的 worker、分片和计算线程计数。启动前核对在跑任务，把超出的工作排队，并在停止后确认子进程已退出。核对范围包括其他项目遗留的独立 tmux 测试会话；只按跑分命令名或高 CPU 筛选会漏掉等待输入的测试。
 - **截图验证**：chrome headless（`--headless --screenshot --window-size --force-device-scale-factor=2`）+ preview.html（不进生产 bundle）是 UI 验收主路径。
 - **AI 驱动永不卡死**：driveAI 全 try/catch + legal[0] 兜底；agent.decide 对任何合法行动集必须返回合法行动（safeScore）。
+- **AI 节奏与播报**：`driveAI`/`driveDraftAI` 广播 `ai_thinking(true)` 后先 `sleep(0)` 让出事件循环再跑同步估价；主行动至少等 `GAIA_AI_MIN_STEP_MS`（默认 1200ms）、被动响应/setup/选族至少等 `GAIA_AI_MIN_RESPONSE_MS`（默认 400ms）才落子，连续 AI 间隔 `GAIA_AI_PACE_MS`（默认 600ms，测试全 0）；等待后校验 `currentSeq` 未变且 `closed=false` 才提交（防 undo 过期落子与关库写入）。web 端 `ActionAnnouncement.tsx` 在地图底部居中（撤销条上方避让）串行播报主行动与轮次（AI 4s/真人 2.4s），附属免费/响应行动不刷屏，重连大段历史日志自动快进。
 - **代客操作（ws 直连改对局）**：node 脚本连 ws://localhost:8430/ws，DB 读 seats 表 token → resume → submit_action/undo。stableStringify 合法性要求行动体与枚举逐字节一致；脚本必须逐步断言精确 seq 防旧消息混淆（undo 是单行动语义，多回合回退逐座位交替）。脚本放 `reference/harness/`。
 
 ## AI（heuristic2，v2 估价框架）
@@ -153,51 +154,14 @@ Etchelon/boardgamers viewer/uiqoo/Feuerland/BGG 等公开来源重建（约 300 
   与 `factionBoardFit` 用于 draft。**资源单价、VP、研究和终局估价全局统一**，`FactionActionCfg`
   只允许少量特殊行动/PI/布局/联邦配置，不按族另设 ore/knowledge/qic/power 价格。
 - `track-synergy.ts`：轨道价值综合终局条件、轮次计分、种族、推进片与具体高级片适配。
-- `agents/eval.ts`：生产配置的唯一权威来源。当前关键值：`mine.base=10`、`resources.spendPower=1.8`、
-  `research.navNonRangeMult=0`（付费导航只计真实射程增量，不给 L1/L3/L5 虚构 +1 射程分）、
-  联邦禁入区惩罚 10、`rangePerStep=6` + 动态适配 0.75、AC2 额外 QIC 行动出口 1、
-  R1 建矿科技链机会成本 0.5、联邦资源标记净解锁增益 0.25、资源行动（含船上 `ship-2c1q`）后新解锁升级/购片真实两段估价 1、R5–R6 收官分支资源行动后新解锁建矿/升级两段 `closingValue` 估价 `closingResourceChainMult=1`、
-  第 2/3 联邦簇额外潜力权重 0。LF R1–R4 组联邦前复核当下可付的建矿/升级，若能减少原计划使用的卫星且仍能拿同枚标记，则先建设。调参用 `GAIA_TUNE_EVAL`。
-- 主要关闭项：`selfSearch.enabled=false`、`explore.actionUnlockMult=0`、
-  `federation.tripleShapeMult=0`、`federation.bridgeReadiness=0`、`futureShapeReadiness=0`、
-  `research.advancedApproachMult=0`、`tech.rangePassiveMult=0`、`leaf.firaksAbilityMult=0`。
-  其他消融默认值以 `cfg.ts`/`agents/eval.ts` 为准。
-- 旧的 `selfsearch.ts` 只作对照：只展开己方行动，对手占位；其深度与对手模型不是当前生产路线，
-  不把历史 selfsearch 的结果写成当前能力。
+- `agents/eval.ts`：生产配置唯一权威来源（调参用 `GAIA_TUNE_EVAL`）。`payment.ts` 处理多步筹资/兑换；`baltaks.ts`/`firaks.ts`/`geodens.ts` 为对应族专项。
+- `selfsearch.ts` 仅作历史对照（对手占位、非当前路线）；默认关闭项与全部权重以 `cfg.ts` / `agents/eval.ts` 为准。
 
-### 当前生产结果与文档维护
+### 当前生产基线与封板边界
 
-- 4 人 LF、固定 80 个去重随机种子的当前生产基线为 **125.846875 VP / 1.98125 普通联邦**；独立 80 局（230101–230180）为 **124.346875 VP / 1.940625 普通联邦**；四池 320 桌总均值 **125.11484 VP**。
-  人类样本均分为 **167.926 VP**、人均普通联邦约 3.57，当前目标为均分接近人类均分且人均普通联邦 ≥ 3。
-- LF 地球人在研究所盖亚阶段优先进行能增加库存的合法兑换。兑换和结束都会将魔豆送回 II 区，达到库存上限后重新检查剩余选项。
-- LF 巴尔塔克人的可用及盖亚区改造单元按逐轮可换 1 QIC 估价。原选行动可从同一来源改升盖亚二级、且两条路都仍能付 4 知识时，比较原轨接最优研究与盖亚二级接三级；到下一个实际主行动时重新检查轮次、等级和合法性。
-- LF 起始建筑选址从该候选与所有已有己方起点计算普通登船补程费，按穿梭机数量取最近的船（两人 2 艘，其余 3 艘），以平均 QIC 费用计入估价。LF 末轮付分充能按真实资源结算复核，资源分可回本就接受，未回本且当下可花魔力不增就拒绝。前五轮已 Pass 且下轮收入足以充满所有在外的豆和新收入豆时，拒绝付分充能。Taklons 已建研究所接受邀约可获得额外魔豆，照常评估。
-- LF 兰提达在前五轮已有七枚附加矿时，保留最后一枚用于可升级的普通矿。检查直接建矿、推进片和船格载荷、失落星球、免费建矿待决与连续支付；强制免费矿只有附加矿落点时保留合法选择。第六轮可用尽矿。
-- LF 已登陆暮光号、原选 Pass 或另一件圣器时，若剩余收入能返还六颗实体魔豆，优先领取每轮给两颗 III 区魔豆的圣器。原选 Pass 时可用库存矿和 QIC 补足费用。
-- LF 末轮准备 Pass 且已登陆暮光号时，若实体魔豆不足六颗，可用库存矿和 QIC 补豆。按实付费用和弃豆前可换的钱逐件比较圣器，结算分严格提高才执行整笔兑换。
-- LF 末轮原选首建知识学院时，非 Gleens 只在同格、同科技片、同升轨与翻面载荷下改建行动学院。Gleens 建行动学院会改变此后的 QIC 结算。
-- LF 末轮准备 Pass 且八枚矿都在图上时，比较普通或叛乱号升贸易站后再建一矿的本人结算分。两手结果严格高于直接 Pass 和只升站才改选，下一手按实际局面重新决策。
-- LF 前五轮决定 Pass 后，按原定推进片计算下轮收入。矿会超过 15 且收入后钱库仍有空间时，先卖出对应余矿，再拿原定推进片。格伦人建 Q 学院前的 QIC 收入按矿计算。
-- LF 原定组联邦、检视圣器、启动盖亚计划、登船（含相关射程特技）、使用四充片或升到研究三级时，可先用 III 区魔力换钱。实际执行同一主行动后，四个魔力区、脑石与直接执行完全相同且库存多钱时才采用。
-- LF 伊维茨原定建矿时，按同一矿点比较直接建矿与先放空间站的总 QIC。原定 Pass 时可先用本轮免补程的空间站。LF 各族在 R1–R5 准备 Pass 时，按所选下一张推进片预测知识收入，超过 15 时先做可支付的普通研究。两项均沿用现有选址、升轨估价与候选宽度。
-- LF 准备 Pass 时，若 Q 学院或持有科技片上的个人资源行动仍能增加实际库存或移动魔力，先用其中估价最高的一格。建成联邦时，fed4 的矿与 fed5 的钱只对领取后才付得起的建筑升级计额外收益。绿面解锁的拿板或升轨选择沿用各自的估价。
-- R1–R4 的 LF 局，实验室或学院差 1 矿或 1–2 钱时，生产 AI 可为拿科技板的升级报价。每一步都使用引擎枚举的合法行动。升级估值须高于原行动，且升级当下须补回用于兑换的 QIC、知识、矿或可用魔力。
-- R2–R4 原本要 Pass、2 矿和 7 钱公共格都空着时，生产 AI 会检查烧豆支付。只有整笔可付、支付后仍首选该资源格、且所得资源能解锁原先付不起的建矿位置或建筑升级时，才按真实合法行动逐步支付。普通行动的剪枝预算沿用原值。
-- Firaks 在 LF 前四轮已有实验室时，如果当前行动会失去当轮建研究所并立即降级升轨的机会，会检查普通或船格升级以及一次筹款是否付得起整条路线。一步筹款不足时，可用 QIC、III 区魔力和余料逐笔兑换，为船费与建设预留库存。验明整条路线可支付后只提交第一笔，之后每手按实际局面重选。
-- Geodens 在 LF 前四轮首次向异种星球扩张前，会检查研究所建成后能否付得起异种矿，包括先升盖亚一级再殖民小行星。原行动会失去这次取知识的机会时，才改选已验证能付清的升级；后续按实际局面重新决策。
-- LF 终轮已决定 Pass 时，若 QIC 折矿会超过矿库上限，按引擎实际余料分选择所需的最少卖矿次数，连续兑换后执行原定 Pass。
-- LF 终轮准备 Pass 时，卖余矿流程优先。随后检查合法的七分科技片购买方式，按引擎结清费用、研究、推进片和终局排名，只有本人结算分严格提高才拿片。
-- LF 收官估价把第六轮尚可使用的学院、四充片和资源高级片按实际收益计入库存，研究与船格共用这份资金。第五轮预测最后一轮时先结收入，再刷新个人行动。
-- R6 收官估价把暮光号 3 QIC 重结算与两处 2 QIC 船格、研究、Ivits 卫星放在同一份 QIC 预算内。已翻面标记仍可重结算，退回的 QIC 可接着付船费。
-- 近期有效口径：R6 已 Pass 对手不收充能邀约；附加矿/Lost 按真实邀约所有者计数；
-  盖亚计划复用四族建矿收益。完整配对数据见实验记录。
-- 未完成的收入建矿实验已清理：两次小批均被中断，没有完整配对结论；配置、实现和对应测试已移除，
-  历史仅保留在实验记录中。
-- 不要重复已经证伪的路线：全局权重/固定日程/早 PI 门控、残差学习、通用资源桥、
-  多簇/形状固定加权、简单增加联邦或卫星价格、Lost 落点额外充能、R6 探索即时净差、
-  增加 topK 或通用深搜、`openingPlanStructureSpread`（矿升站不倒退进度，四池 +0.17 VP 噪声）、
-  `openingPlanShortfallMult=0.25`（−1.55 VP）、强制 R1/R2 `tech8→tech9`（当前引擎 24 座整局反事实 −16.67 VP）。
-  具体实验边界和数值一律查实验记录，不凭记忆改参数。
+- **基线（commit `52a7bdb`）**：4 人 LF 随机种族四池 320 桌 **125.11484 VP / 1.96406 普通联邦**（固定池 125.847 / 独立池 `230101` 124.347），单局约 30–34s；BGA 人类对照 **167.926 VP / 3.57 联邦**。
+- 分族/专项后处理器（Terrans/Baltaks/Lantids/Firaks/Geodens/Gleens/Ivits、Pass 前卖余矿/防溢出/领圣器、筹资兑换等）的行为备忘统一归档在 `docs/ai-evaluation-log.md` 末尾「分族与专项行为备忘」。
+- **已证伪勿重开**：全局资源单价、固定日程/早 PI 门控、残差学习、通用资源桥、单边加 H/叶值期权项、扩大 `roundRollout` 根/深度、`pvGainDelta=true`、`creditGlutDiscount`、`oreScarcity`、`tech9ActionMult` 或强制 `tech8→tech9`、`openingPlanStructureSpread` / `openingPlanShortfallMult`、R5–R6 假想联邦远期报价。具体数值一律查实验日志。
 
 ### 实验与验证约定
 
@@ -259,10 +223,7 @@ npm run typecheck && VITEST_MIN_FORKS=1 VITEST_MAX_FORKS=1 VITEST_MIN_THREADS=1 
 
 ## 待办/已知缺口
 
-- AI 优化目标：4 人 LF 随机种族均分**接近 BGA 人类均分 167.926 VP**，且**人均普通联邦数达到 3 以上**（当前固定 80 局 125.846875 / 独立 80 局 124.346875 / 四池 320 桌 125.11484 VP、人均普通联邦约 1.96）；
-  普通联邦朝 3–4 推进，前中期多拿科技片，前三个时代争取高级片，尽早三艘飞船，并兼顾轮次/终局适配。
-- **联邦缺口尸检结论（勿重扫单点权重）**：AI 漏组可成联邦为 0、旧联邦死区滞留电力为 0；<3 联邦座位中 **62.3% 是终局总电力不足 21 PV**（终局均 19.46 PV：矿仅 5.81/8、TS 仅 1.13/4；注意 Lab=2 PV、PI/AC=3 PV），**37.7% 是孤矿破碎**（未入邦最大簇仅 1.49 PV）。根源是 R1–R3 全桌建造量低导致互相蹭魔引擎弱（真人前三轮蹭魔 39.85/座 vs AI 整局 ~20）。注意 AI 在 R4–R6 的 `tech9` 总使用次数已与真人持平（1.64 vs 1.86），分歧审计中的差异主要是手序而非漏用；强制 R1/R2 拿 `tech9` 因 AI 倾向把充出的魔力拿去买 `power4` 钱而非建矿成簇反而掉 16.67 VP。
-- **后续提分研发路线（详见实验日志末尾待研发清单）**：① 中盘 R2–R4 仅在单步前瞻与轮末推演 H 分歧时做低开销真实四家推演仲裁（需控制中盘混沌噪声与内部推演策略口径）；② 在单步前瞻与 H 同口径下评估「资源蓄力→同轮连续多手建设→未入邦簇电力」（打破 `resource-chain.ts` 仅认「新解锁」的限制）；③ 孤矿配对经改造/船格养成 2→4→7 PV 新簇的真实版图序列验证；④ 早登叛乱/暮光汇聚 QIC 与 III 区魔力刷片保 TS 的整链条可支付性评估。
+- AI 长期目标：均分接近人类 **167.926 VP**、人均普通联邦 **≥ 3**（当前 125.11 / 1.96）。缺口诊断（62.3% 总电力不足 21 PV、37.7% 孤矿破碎）与四条后续研发路线见 `docs/ai-evaluation-log.md` 末尾「待研发清单」。
 - 轮初魔力收入仍按两种整批顺序结算。78 桌可核对的 1,497 次收入中有 41 次实际终态无法复现，其中 13 次需要在完整收入图标之间交错获得新豆与充能。塔克隆主动行动的脑石选择暂未覆盖轮初收入。样本与整局策略对照见实验记录。
 - LLM 决策链已实现，但需 `ANTHROPIC_API_KEY` 才启用（预筛仍走 v1 `scoreAction`）。
 - Solo Automa 未实现（项目不做单人）。

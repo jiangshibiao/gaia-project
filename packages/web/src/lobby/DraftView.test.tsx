@@ -189,3 +189,87 @@ describe('<DraftView>', () => {
     expect(screen.getByTestId('draft-pick-1')).toHaveTextContent('起始 VP 10');
   });
 });
+
+describe('<DraftView> 人机选族顺序', () => {
+  it('human-then-assign-ai：assigner 在 AI 回合可代选，提示「请帮 AI 选族」', () => {
+    const { store, ws } = renderInDraft(
+      draftFixture({
+        picks: { 0: { faction: 'terrans', bid: 0 }, 1: null },
+        currentActor: 1,
+        aiOrder: 'human-then-assign-ai',
+        aiSeats: [false, true],
+        pickSequence: [0, 1],
+        assigner: 0,
+        preview: filterStateFor(newGame({ playerCount: 2, seed: 42, factions: ['terrans', 'lantids'], lostFleet: true })),
+      }),
+    );
+    act(() => {
+      ws.emit({
+        type: 'room_state',
+        protocolVersion: PROTOCOL_VERSION,
+        room: roomFixture({
+          config: { playerCount: 2, lostFleet: true, factionMode: 'friendly', aiFactionOrder: 'human-then-assign-ai' },
+          seats: [
+            { seat: 0, nickname: '甲', isAI: false, connected: true },
+            { seat: 1, nickname: 'AI-1 · 估价', isAI: true, connected: true },
+          ],
+          drafting: true,
+        }),
+        yourSeat: 0,
+      });
+    });
+    expect(store.getState().draft?.assigner).toBe(0);
+    expect(screen.getByTestId('draft-turn-hint')).toHaveTextContent('轮到你了：请帮 AI-1 · 估价 选族');
+    expect(screen.getByTestId('draft-order-1')).toHaveTextContent('[AI]');
+    expect(screen.getByTestId('draft-faction-terrans')).toHaveAttribute('aria-disabled', 'true');
+    fireEvent.click(screen.getByTestId('draft-faction-xenos'));
+    expect(ws.lastSent()).toEqual({ type: 'draft_pick', protocolVersion: PROTOCOL_VERSION, token: 'tok-me', faction: 'xenos' });
+  });
+
+  it('human-then-assign-ai：非 assigner 真人只能等待，不可代选', () => {
+    const { ws } = renderInDraft(
+      draftFixture({
+        picks: { 0: null, 1: null },
+        currentActor: 1,
+        aiOrder: 'human-then-assign-ai',
+        aiSeats: [false, true],
+        pickSequence: [0, 1],
+        assigner: 1,
+      }),
+    );
+    // 本人是座位 0，当前 AI 座位 1 也是 assigner 场景外：改为座位 1 为 AI、assigner 为另一真人时
+    act(() => {
+      ws.emit({
+        type: 'draft_state',
+        protocolVersion: PROTOCOL_VERSION,
+        draft: draftFixture({
+          turnOrder: [0, 1, 2],
+          picks: { 0: null, 1: null, 2: null },
+          currentActor: 2,
+          aiOrder: 'human-then-assign-ai',
+          aiSeats: [false, false, true],
+          pickSequence: [0, 1, 2],
+          assigner: 1,
+        }),
+      });
+      ws.emit({
+        type: 'room_state',
+        protocolVersion: PROTOCOL_VERSION,
+        room: roomFixture({
+          config: { playerCount: 3, lostFleet: true, factionMode: 'friendly' },
+          seats: [
+            { seat: 0, nickname: '甲', isAI: false, connected: true },
+            { seat: 1, nickname: '乙', isAI: false, connected: true },
+            { seat: 2, nickname: 'AI-1 · 估价', isAI: true, connected: true },
+          ],
+          drafting: true,
+        }),
+        yourSeat: 0,
+      });
+    });
+    expect(screen.getByTestId('draft-turn-hint')).toHaveTextContent('等待 乙 帮 AI-1 · 估价 选族');
+    expect(screen.getByTestId('draft-faction-xenos')).toHaveAttribute('aria-disabled', 'true');
+    fireEvent.click(screen.getByTestId('draft-faction-xenos'));
+    expect(ws.lastSent()).toBeUndefined();
+  });
+});

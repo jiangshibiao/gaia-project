@@ -72,3 +72,47 @@ describe('<Lobby> 导入复盘面板', () => {
     expect(screen.getByTestId('import-form')).toBeInTheDocument();
   });
 });
+
+describe('<Lobby> 人机对局配置', () => {
+  it('AI > 0 显示当前最强估价 AI；friendly 下可选人机选族顺序并随建房提交', () => {
+    const { store } = setupStore();
+    const ws = renderLobby(store);
+    // 默认无 AI：无人机选族顺序下拉
+    expect(screen.queryByTestId('create-ai-faction-order')).toBeNull();
+    fireEvent.change(screen.getByTestId('create-nickname'), { target: { value: '甲' } });
+    fireEvent.change(screen.getByTestId('create-player-count'), { target: { value: '4' } });
+    fireEvent.change(screen.getByTestId('create-ai-count'), { target: { value: '3' } });
+    expect(screen.getByTestId('create-ai-difficulty')).toHaveTextContent('估价 AI（最强）');
+    // random 模式仍不显示选族顺序
+    expect(screen.queryByTestId('create-ai-faction-order')).toBeNull();
+    fireEvent.change(screen.getByTestId('create-faction-mode'), { target: { value: 'friendly' } });
+    const orderSelect = screen.getByTestId('create-ai-faction-order');
+    expect(orderSelect).toBeInTheDocument();
+    fireEvent.change(orderSelect, { target: { value: 'human-then-assign-ai' } });
+    fireEvent.click(screen.getByTestId('create-submit'));
+    expect(ws.lastSent()).toEqual({
+      type: 'create_room',
+      protocolVersion: PROTOCOL_VERSION,
+      nickname: '甲',
+      config: {
+        playerCount: 4,
+        lostFleet: true,
+        factionMode: 'friendly',
+        aiFactionOrder: 'human-then-assign-ai',
+        aiSeats: [
+          { difficulty: 'normal', spec: 'builtin:eval' },
+          { difficulty: 'normal', spec: 'builtin:eval' },
+          { difficulty: 'normal', spec: 'builtin:eval' },
+        ],
+      },
+    });
+  });
+
+  it('人数从 4 改为 2 时 AI 数自动 clamp 到 1', () => {
+    const { store } = setupStore();
+    renderLobby(store);
+    fireEvent.change(screen.getByTestId('create-ai-count'), { target: { value: '3' } });
+    fireEvent.change(screen.getByTestId('create-player-count'), { target: { value: '2' } });
+    expect(screen.getByTestId('create-ai-count')).toHaveValue('1');
+  });
+});

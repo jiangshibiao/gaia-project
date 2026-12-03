@@ -48,7 +48,14 @@ function seatNickname(room: RoomState, seat: PlayerIndex): string {
 export function DraftView({ store, room, draft }: { store: GameStore; room: RoomState; draft: DraftState }): ReactElement {
   const s = useGameStore(store);
   const mySeat = s.seat;
-  const isMyTurn = !draft.finished && draft.currentActor === mySeat;
+  const isAI = (seat: PlayerIndex): boolean => draft.aiSeats?.[seat] ?? room.seats[seat]?.isAI === true;
+  const currentIsAI = draft.currentActor !== null && isAI(draft.currentActor);
+  const assigningForAI =
+    !draft.finished && draft.mode === 'friendly' && draft.aiOrder === 'human-then-assign-ai' && currentIsAI;
+  const isMyTurn =
+    !draft.finished &&
+    (draft.currentActor === mySeat || (assigningForAI && draft.assigner !== undefined && draft.assigner === mySeat));
+  const currentThinking = draft.currentActor !== null && s.thinkingSeats.includes(draft.currentActor);
   const isAuction = draft.mode === 'auction';
   const lostFleet = room.config.lostFleet !== false;
   const pool = draftPool(lostFleet);
@@ -104,7 +111,13 @@ export function DraftView({ store, room, draft }: { store: GameStore; room: Room
           </p>
         ) : (
           <p className={`draft-turn-hint${isMyTurn ? ' my-turn' : ''}`} data-testid="draft-turn-hint">
-            {isMyTurn ? '轮到你了' : `等待 ${seatNickname(room, draft.currentActor ?? 0)} 选族…`}
+            {assigningForAI
+              ? isMyTurn
+                ? `轮到你了：请帮 ${seatNickname(room, draft.currentActor!)} 选族`
+                : `等待 ${seatNickname(room, draft.assigner ?? 0)} 帮 ${seatNickname(room, draft.currentActor!)} 选族…`
+              : isMyTurn
+                ? '轮到你了'
+                : `等待 ${seatNickname(room, draft.currentActor ?? 0)} 选族…${currentThinking ? '（思考中）' : ''}`}
           </p>
         )}
         {outbid ? (
@@ -157,9 +170,15 @@ export function DraftView({ store, room, draft }: { store: GameStore; room: Room
           <div className="draft-info-row" data-testid="draft-turn-order">
             <span className="draft-info-label">顺位</span>
             {draft.turnOrder.map((seat, i) => (
-              <span key={seat} className="draft-order-chip" style={{ borderColor: seatColor(seat), color: seatColor(seat) }}>
+              <span
+                key={seat}
+                className={`draft-order-chip${draft.currentActor === seat ? ' current' : ''}`}
+                style={{ borderColor: seatColor(seat), color: seatColor(seat) }}
+                data-testid={`draft-order-${seat}`}
+              >
                 {i + 1}. {seatNickname(room, seat)}
                 {i === 0 ? '（先手）' : ''}
+                {isAI(seat) ? ' [AI]' : ''}
               </span>
             ))}
           </div>
@@ -234,7 +253,10 @@ export function DraftView({ store, room, draft }: { store: GameStore; room: Room
               const pick = pickOf(seat);
               return (
                 <li key={seat} data-testid={`draft-pick-${seat}`}>
-                  <span style={{ color: seatColor(seat) }}>{seatNickname(room, seat)}</span>
+                  <span style={{ color: seatColor(seat) }}>
+                    {seatNickname(room, seat)}
+                    {isAI(seat) ? ' [AI]' : ''}
+                  </span>
                   {'：'}
                   {pick !== null ? factionName(pick.faction) : '—'}
                   {isAuction && pick !== null ? `（起始 VP ${10 - pick.bid}）` : ''}

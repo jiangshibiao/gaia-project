@@ -16,7 +16,7 @@
  */
 import { createRng, FACTIONS, newGame } from '@gaia/engine';
 import type { FactionId, GameState, PlayerIndex } from '@gaia/engine';
-import type { DraftState, FactionMode } from '@gaia/protocol';
+import type { AIFactionOrder, DraftState, FactionMode } from '@gaia/protocol';
 
 export type DraftMode = Exclude<FactionMode, 'random'>;
 
@@ -95,19 +95,85 @@ export function draftFactionPool(lostFleet: boolean): FactionId[] {
   return lostFleet ? ALL_FACTION_IDS : ALL_FACTION_IDS.filter((f) => !LF_FACTION_IDS.has(f));
 }
 
+export interface CreateDraftOptions {
+  /** 下标 = 座位号；含 true 且 mode='friendly' 时启用 aiOrder。 */
+  aiSeats?: readonly boolean[];
+  aiOrder?: AIFactionOrder;
+  /** 'human-then-assign-ai' 时有权为 AI 选族的真人座位。 */
+  assigner?: PlayerIndex;
+}
+
 /** 创建 draft 初始状态：全员未持有，按种子洗牌的顺位先行动（规则书先手由任意方式定）。 */
-export function createDraft(mode: DraftMode, playerCount: number, lostFleet: boolean, seed: number): DraftState {
+export function createDraft(
+  mode: DraftMode,
+  playerCount: number,
+  lostFleet: boolean,
+  seed: number,
+  opts: CreateDraftOptions = {},
+): DraftState {
   const picks: Record<PlayerIndex, { faction: FactionId; bid: number } | null> = {};
   for (let i = 0; i < playerCount; i++) picks[i] = null;
   const turnOrder = drawTurnOrder(seed, playerCount);
+  const aiSeats = opts.aiSeats;
+  const withAI = mode === 'friendly' && aiSeats !== undefined && aiSeats.length === playerCount && aiSeats.includes(true);
+  if (!withAI) {
+    return {
+      mode,
+      turnOrder,
+      currentActor: turnOrder[0]!,
+      picks,
+      available: draftFactionPool(lostFleet),
+      finished: false,
+    };
+  }
+  const aiOrder = opts.aiOrder ?? 'alternating';
+  const humans = turnOrder.filter((seat) => aiSeats[seat] !== true);
+  const ais = turnOrder.filter((seat) => aiSeats[seat] === true);
+  const pickSequence =
+    aiOrder === 'human-then-ai-random' || aiOrder === 'human-then-assign-ai'
+      ? [...humans, ...ais]
+      : aiOrder === 'ai-random-then-human'
+        ? [...ais, ...humans]
+        : [...turnOrder];
   return {
     mode,
     turnOrder,
-    currentActor: turnOrder[0]!,
+    currentActor: pickSequence[0]!,
     picks,
     available: draftFactionPool(lostFleet),
     finished: false,
+    aiOrder,
+    aiSeats: [...aiSeats],
+    pickSequence,
+    ...(opts.assigner !== undefined ? { assigner: opts.assigner } : {}),
   };
+}
+
+/** 当前轮到 AI 座位时的选族方式：'none'=非 AI 回合；'assign'=等真人代选；'random'=种子随机；'board'=强度+版图。 */
+export function draftAiPickStyle(state: DraftState): 'none' | 'assign' | 'random' | 'board' {
+  const actor = state.currentActor;
+  if (state.finished || actor === null || state.aiSeats?.[actor] !== true) {
+    return state.finished || actor === null || state.aiOrder === undefined ? 'none' : 'board';
+  }
+  if (state.mode !== 'friendly') return 'board';
+  switch (state.aiOrder ?? 'alternating') {
+    case 'human-then-assign-ai':
+      return 'assign';
+    case 'human-then-ai-random':
+    case 'ai-random-then-human':
+      return 'random';
+    default:
+      return 'board';
+  }
+}
+
+/** 按房间种子与座位号确定性随机选一个可选族（遵守探索板正反面互斥）。 */
+export function pickRandomDraftFaction(state: DraftState, seed: number): FactionId | undefined {
+  const actor = state.currentActor;
+  if (actor === null) return undefined;
+  const available = draftPickableFactions(state);
+  const rng = createRng((seed ^ 0x51ed270b ^ Math.imul(actor + 1, 7919)) >>> 0);
+  return available.length === 0 ? undefined : available[rng.nextInt(available.length)];
 }
 
 /** 按种子洗牌行动顺序（派生种子与抽族流去相关；同 seed 结果确定）。 */
@@ -150,10 +216,11 @@ function refreshAvailable(state: DraftState, pool: readonly FactionId[]): void {
  */
 function advance(state: DraftState, pool: readonly FactionId[]): void {
   refreshAvailable(state, pool);
-  const n = state.turnOrder.length;
-  const from = state.currentActor !== null ? state.turnOrder.indexOf(state.currentActor) : 0;
-  for (let step = 1; step < n; step++) {
-    const seat = state.turnOrder[(from + step) % n]!;
+  const order = state.pickSequence ?? state.turnOrder;
+  const n = order.length;
+  const from = state.currentActor !== null ? order.indexOf(state.currentActor) : -1;
+  for (let step = 1; step <= n; step++) {
+    const seat = order[(from + step) % n]!;
     if (state.picks[seat] === null) {
       state.currentActor = seat;
       return;
@@ -163,16 +230,25 @@ function advance(state: DraftState, pool: readonly FactionId[]): void {
   state.finished = true;
 }
 
-function assertActor(state: DraftState, seat: PlayerIndex): void {
+/** 校验调用者有权行动，并返回实际落子的座位（代选 AI 时为 currentActor，否则为本人）。 */
+function assertActor(state: DraftState, seat: PlayerIndex): PlayerIndex {
   if (state.finished) {
     throw new DraftError('draft-not-finished', '选族已结束，等待确认开局');
   }
-  if (state.currentActor !== seat) {
-    throw new DraftError(
-      'not-your-turn',
-      `还没轮到你选族（当前行动者：座位 ${String(state.currentActor)}）`,
-    );
+  if (state.currentActor === seat) return seat;
+  if (
+    state.mode === 'friendly' &&
+    state.aiOrder === 'human-then-assign-ai' &&
+    state.assigner === seat &&
+    state.currentActor !== null &&
+    state.aiSeats?.[state.currentActor] === true
+  ) {
+    return state.currentActor;
   }
+  throw new DraftError(
+    'not-your-turn',
+    `还没轮到你选族（当前行动者：座位 ${String(state.currentActor)}）`,
+  );
 }
 
 /**
@@ -185,7 +261,7 @@ export function applyDraftPick(
   seat: PlayerIndex,
   faction: FactionId,
 ): void {
-  assertActor(state, seat);
+  const target = assertActor(state, seat);
   if (!pool.includes(faction)) {
     throw new DraftError('invalid-faction', `未知种族: ${faction}`);
   }
@@ -209,7 +285,7 @@ export function applyDraftPick(
       );
     }
   }
-  state.picks[seat] = { faction, bid: 0 };
+  state.picks[target] = { faction, bid: 0 };
   advance(state, pool);
 }
 

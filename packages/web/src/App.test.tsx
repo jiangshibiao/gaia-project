@@ -74,7 +74,7 @@ describe('<App> 路由', () => {
       type: 'create_room',
       protocolVersion: PROTOCOL_VERSION,
       nickname: '甲',
-      config: { playerCount: 2, lostFleet: false, aiSeats: [{ difficulty: 'normal' }], factionMode: 'auction' },
+      config: { playerCount: 2, lostFleet: false, aiSeats: [{ difficulty: 'normal', spec: 'builtin:eval' }], factionMode: 'auction' },
     });
   });
 

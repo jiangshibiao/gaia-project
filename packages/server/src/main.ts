@@ -5,7 +5,8 @@
  * AI 座位：ANTHROPIC_API_KEY 存在时经 AnthropicClient 构造 LLMAgent（按座位难度，
  * GAIA_AI_MODEL 可覆盖默认模型）；缺失 → GAIA_AI_SPEC 选择插件（缺省
  * DEFAULT_SPEC，可选见 listAgentPlugins），不产生 LLM 调用。
- * GAIA_AI_PACE_MS 控制每步 AI 行动间隔（默认 300ms，0 = 不减速）。
+ * GAIA_AI_MIN_STEP_MS（默认 1200ms）/ GAIA_AI_MIN_RESPONSE_MS（默认 400ms）控制 AI 主行动与
+ * 被动响应的最小耗时下限，GAIA_AI_PACE_MS 控制连续 AI 行动间隔（默认 600ms，全 0 = 不减速）。
  */
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -26,8 +27,11 @@ async function main(): Promise<void> {
   const options: GameServerOptions = {
     port,
     dbPath: process.env['DB_PATH'] ?? './gaia.db',
-    // AI 行动节奏：每步 AI 行动之间停 300ms（GAIA_AI_PACE_MS 可调，0 = 不减速）
-    aiPaceMs: Number(process.env['GAIA_AI_PACE_MS'] ?? 300),
+    // AI 行动节奏：主行动至少展示 1.2s 思考态、被动响应/setup 至少 0.4s，连续 AI 落子间隔 0.6s
+    // （GAIA_AI_MIN_STEP_MS / GAIA_AI_MIN_RESPONSE_MS / GAIA_AI_PACE_MS 可调，全 0 = 不减速）
+    aiMinStepMs: Number(process.env['GAIA_AI_MIN_STEP_MS'] ?? 1200),
+    aiMinResponseMs: Number(process.env['GAIA_AI_MIN_RESPONSE_MS'] ?? 400),
+    aiPaceMs: Number(process.env['GAIA_AI_PACE_MS'] ?? 600),
   };
   let aiDesc: string;
   const anthropicKey = process.env['ANTHROPIC_API_KEY'];

@@ -38,7 +38,7 @@ import type { Action, FactionId, GameConfig, PlayerIndex } from '@gaia/engine';
 import { DEFAULT_SPEC, agentFactoryFromSpec, listAgentPlugins, pickFactionByStrength, pickFactionForBoard } from '@gaia/llm';
 import type { DecidingAgent, Difficulty } from '@gaia/llm';
 import { RoomError, RoomManager, toRoomState, type Room, type Seat } from './rooms.js';
-import { DraftError, applyDraftPick, draftFactionPool, draftPickableFactions } from './draft.js';
+import { DraftError, applyDraftPick, draftAiPickStyle, draftFactionPool, draftPickableFactions, pickRandomDraftFaction } from './draft.js';
 import { GameSession, SessionError, generateGameId, type SessionSeat } from './session.js';
 import { findGameById, findSeatByToken, listActions, listSeats, openDb, type Db } from './db/repo.js';
 
@@ -58,9 +58,18 @@ export interface GameServerOptions {
   aiAgentFactory?: (seat: PlayerIndex, difficulty: Difficulty) => DecidingAgent;
   /**
    * AI 行动节奏（ms）：每步 AI 行动之间的间隔，让真人玩家看得清 AI 过程。
-   * 缺省 0（测试不减速）；生产 main.ts 注入（GAIA_AI_PACE_MS，默认 300）。
+   * 缺省 0（测试不减速）；生产 main.ts 注入（GAIA_AI_PACE_MS，默认 600）。
    */
   aiPaceMs?: number;
+  /**
+   * AI 主行动最小耗时（ms）：从广播 ai_thinking(true) 到落子至少等待该时长，
+   * 保证快速估价时真人仍有反应时间。缺省 0（测试不减速）；生产默认 1200。
+   */
+  aiMinStepMs?: number;
+  /**
+   * AI 被动响应（蹭能/持闸免费行动）与 setup/选族的最小耗时（ms），缺省 0；生产默认 400。
+   */
+  aiMinResponseMs?: number;
 }
 
 export interface GameServer {
@@ -127,6 +136,10 @@ export async function createGameServer(options: GameServerOptions): Promise<Game
   const heartbeatIntervalMs = options.heartbeatIntervalMs ?? 30_000;
   const heartbeatTimeoutMs = options.heartbeatTimeoutMs ?? 60_000;
   const aiPaceMs = options.aiPaceMs ?? 0;
+  const aiMinStepMs = options.aiMinStepMs ?? 0;
+  const aiMinResponseMs = options.aiMinResponseMs ?? 0;
+  const aiPacingEnabled = aiPaceMs > 0 || aiMinStepMs > 0 || aiMinResponseMs > 0;
+  const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
   const staticRoot = options.staticDir !== undefined ? resolve(options.staticDir) : null;
   /** 缺省 AI 工厂（注入缝未给时）：服务器默认插件。 */
   const defaultFactory = agentFactoryFromSpec(DEFAULT_SPEC);
@@ -385,20 +398,46 @@ export async function createGameServer(options: GameServerOptions): Promise<Game
     draftDriving.add(room.code);
     try {
       for (;;) {
+        if (closed) break;
         const draft = room.draft;
         if (draft === null || draft.finished) break;
+        if (
+          draft.aiOrder === 'human-then-assign-ai' &&
+          draft.assigner !== undefined &&
+          room.seats[draft.assigner]?.connected === false
+        ) {
+          const online = room.seats.find((s) => s !== null && !s.isAI && s.connected)?.seat;
+          if (online !== undefined && online !== draft.assigner) {
+            draft.assigner = online;
+            broadcastDraftState(room);
+          }
+        }
         const actor = draft.currentActor;
         if (actor === null) break;
         const seat = room.seats[actor];
         if (seat === null || seat === undefined || !seat.isAI) break;
+        const style = draftAiPickStyle(draft);
+        if (style === 'none' || style === 'assign') break;
         const lostFleet = room.config.lostFleet ?? true;
         const pool = draftFactionPool(lostFleet);
         const available = draftPickableFactions(draft);
+        const thinking = aiPacingEnabled;
+        if (thinking) {
+          broadcast(room, { type: 'ai_thinking', protocolVersion: PROTOCOL_VERSION, seat: actor, thinking: true });
+          await sleep(0);
+        }
+        const startedAt = Date.now();
         try {
-          const faction = room.preview !== null
-            ? pickFactionForBoard(available, room.preview)
-            : pickFactionByStrength(available, lostFleet ? 'lostFleet' : 'base');
+          const faction = style === 'random'
+            ? pickRandomDraftFaction(draft, room.seed ?? 0)
+            : room.preview !== null
+              ? pickFactionForBoard(available, room.preview)
+              : pickFactionByStrength(available, lostFleet ? 'lostFleet' : 'base');
           if (faction === undefined) break; // 防御：理论不可达
+          const waitMs = aiMinResponseMs - (Date.now() - startedAt);
+          if (waitMs > 0) await sleep(waitMs);
+          if (closed) break;
+          if (room.draft !== draft || draft.currentActor !== actor) continue;
           applyDraftPick(draft, pool, actor, faction);
           broadcastDraftState(room);
         } catch (err) {
@@ -412,12 +451,16 @@ export async function createGameServer(options: GameServerOptions): Promise<Game
             console.error(`[ai] driveDraftAI 兜底失败（room=${room.code}），放弃本次驱动`, fallbackErr);
             break;
           }
+        } finally {
+          if (thinking) {
+            broadcast(room, { type: 'ai_thinking', protocolVersion: PROTOCOL_VERSION, seat: actor, thinking: false });
+          }
         }
         // 节奏延迟：让真人看清 AI 选族过程（测试为 0）
         if (aiPaceMs > 0 && room.draft !== null && !room.draft.finished) {
           const next = room.draft.currentActor;
-          if (next !== null && room.seats[next]?.isAI === true) {
-            await new Promise((r) => setTimeout(r, aiPaceMs));
+          if (next !== null && room.seats[next]?.isAI === true && draftAiPickStyle(room.draft) !== 'assign') {
+            await sleep(aiPaceMs);
           }
         }
       }
@@ -514,7 +557,7 @@ export async function createGameServer(options: GameServerOptions): Promise<Game
     const thinkingSeats = new Set<PlayerIndex>();
     try {
       for (;;) {
-        if (entry.session.finished) break;
+        if (closed || entry.session.finished) break;
         const actor = actorOf(entry.session.state);
         if (actor === null || !entry.agents.has(actor)) break;
         const seat = actor;
@@ -528,9 +571,21 @@ export async function createGameServer(options: GameServerOptions): Promise<Game
         thinkingSeats.add(seat);
         try {
           const state = entry.session.state;
+          const seqBefore = entry.session.currentSeq;
           const legal = enumerateActions(state, seat);
           if (legal.length === 0) break; // 防御：理论不可达（applyAction 已结算 setup 跳过）
+          // 同步 CPU 估价前先让出事件循环，确保 ai_thinking(true) 先送达客户端
+          if (aiPacingEnabled) await sleep(0);
+          if (entry.session.currentSeq !== seqBefore || actorOf(entry.session.state) !== seat) continue;
+          const isQuickPhase = state.phase === 'setup' || state.pending !== null || state.turnHold !== null;
+          const floorMs = isQuickPhase ? aiMinResponseMs : aiMinStepMs;
+          const startedAt = Date.now();
           const decision = await agent.decide(state, seat, legal);
+          const waitMs = floorMs - (Date.now() - startedAt);
+          if (waitMs > 0) await sleep(waitMs);
+          // 等待期间若发生 undo/状态推进/服务器关停，丢弃过期决策并重新评估
+          if (closed) break;
+          if (entry.session.currentSeq !== seqBefore || actorOf(entry.session.state) !== seat) continue;
           applyAIAction(entry, seat, decision.action, decision.reason, decision.degraded);
         } catch (err) {
           console.error(
@@ -567,7 +622,7 @@ export async function createGameServer(options: GameServerOptions): Promise<Game
         if (aiPaceMs > 0 && !entry.session.finished) {
           const next = actorOf(entry.session.state);
           if (next !== null && entry.agents.has(next)) {
-            await new Promise((r) => setTimeout(r, aiPaceMs));
+            await sleep(aiPaceMs);
           }
         }
       }
@@ -783,7 +838,7 @@ export async function createGameServer(options: GameServerOptions): Promise<Game
     const nickname = typeof msg.nickname === 'string' && msg.nickname.length > 0 ? msg.nickname : '我';
     // 建房（申请者先占 seat 0，随后挪到自选座位；其余座位 AI 托管）
     const playerCount = rec.config.playerCount as 2 | 3 | 4;
-    const aiSeats = Array.from({ length: playerCount - 1 }, () => ({ difficulty: 'normal' as const }));
+    const aiSeats = Array.from({ length: playerCount - 1 }, () => ({ difficulty: 'normal' as const, spec: DEFAULT_SPEC }));
     const { room, token: humanToken } = rooms.createRoom(
       { playerCount, lostFleet: rec.config.lostFleet ?? true, factionMode: 'random', aiSeats },
       nickname,

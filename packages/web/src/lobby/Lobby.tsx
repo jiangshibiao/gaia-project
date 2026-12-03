@@ -1,26 +1,40 @@
 /**
  * 大厅与房间等待视图（架构照 Brass web 适配盖亚协议）。
- * - Lobby：创建房间（昵称 + 人数 2-4 + Lost Fleet 开关 + AI 席位数（固定内置
- *   启发式，无难度选项）+ 可选种子）/ 加入房间（昵称 + 房码）/ 导入复盘（粘贴
- *   记录 JSON 或选文件 → import_game，服务器重放校验通过进入复盘模式，失败错误
- *   展示在大厅）三个面板；未连接或昵称为空时提交不可用；服务器错误直接展示。
+ * - Lobby：创建房间（昵称 + 人数 2-4 + Lost Fleet 开关 + AI 席位数（固定当前最强
+ *   builtin:eval，无难度选项；自选种族时可选人机选族顺序）+ 可选种子）/ 加入房间
+ *   （昵称 + 房码）/ 导入复盘（粘贴记录 JSON 或选文件 → import_game，服务器重放
+ *   校验通过进入复盘模式，失败错误展示在大厅）三个面板；未连接或昵称为空时提交不可用。
  * - RoomView：房码卡片（一键复制）、座位列表（昵称/在线/"我"/AI 徽章与难度）、
  *   就位进度、开始按钮（真人≥1 且 真人+AI ≥ 总人数）、离开房间。
  */
 import { useState } from 'react';
 import type { FormEvent, ReactElement, ReactNode } from 'react';
-import type { FactionMode, GameRecord, RoomConfig } from '@gaia/protocol';
+import type { AIFactionOrder, FactionMode, GameRecord, RoomConfig } from '@gaia/protocol';
 import type { GameStore } from '../game/store';
 import { useGameStore } from '../game/store';
 import { DraftView } from './DraftView';
 
 /** 种族选取方案中文标签。 */
 const FACTION_MODE_LABEL: Record<FactionMode, string> = {
-  friendly: '友好选取（轮流锁定）',
+  friendly: '自选种族（轮流锁定）',
   random: '随机分配',
   auction: '竞技选取（竞拍）',
 };
 const FACTION_MODES: readonly FactionMode[] = ['friendly', 'random', 'auction'];
+
+/** 含 AI 时自选种族的人机选族顺序（仅 friendly 生效）。 */
+export const AI_FACTION_ORDER_LABEL: Record<AIFactionOrder, string> = {
+  'human-then-ai-random': '先玩家选 → AI 随机',
+  'human-then-assign-ai': '先玩家选 → 玩家帮 AI 选',
+  'ai-random-then-human': '先 AI 随机 → 玩家选',
+  alternating: '按顺位人机轮流（AI 智能选）',
+};
+const AI_FACTION_ORDERS: readonly AIFactionOrder[] = [
+  'human-then-ai-random',
+  'human-then-assign-ai',
+  'ai-random-then-human',
+  'alternating',
+];
 
 const CONNECTION_LABEL: Record<string, string> = {
   connected: '已连接',
@@ -72,6 +86,7 @@ export function Lobby({ store }: { store: GameStore }): ReactElement {
   const [lostFleet, setLostFleet] = useState(true);
   const [factionMode, setFactionMode] = useState<FactionMode>('random');
   const [aiCount, setAiCount] = useState('0');
+  const [aiFactionOrder, setAiFactionOrder] = useState<AIFactionOrder>('human-then-ai-random');
   const [seedText, setSeedText] = useState('');
   const [joinNick, setJoinNick] = useState('');
   const [joinCode, setJoinCode] = useState('');
@@ -90,9 +105,10 @@ export function Lobby({ store }: { store: GameStore }): ReactElement {
     }
     const ai = Number(aiCount);
     // 合法域 0..playerCount-1（选项已 clamp，这里再守一道）。
-    // AI 固定为内置启发式（builtin:heuristic2，服务器默认 spec），难度字段仅协议兼容。
+    // 玩家端 AI 固定显式绑定当前最强纯估价插件 builtin:eval（不受服务器 LLM key 影响，无难度选项）。
     if (Number.isInteger(ai) && ai >= 1 && ai <= config.playerCount - 1) {
-      config.aiSeats = Array.from({ length: ai }, () => ({ difficulty: 'normal' as const }));
+      config.aiSeats = Array.from({ length: ai }, () => ({ difficulty: 'normal' as const, spec: 'builtin:eval' }));
+      if (factionMode === 'friendly') config.aiFactionOrder = aiFactionOrder;
     }
     store.createRoom(nickname, config);
   };
@@ -211,7 +227,7 @@ export function Lobby({ store }: { store: GameStore }): ReactElement {
             {aiCount !== '0' ? (
               <Field label="AI 强度">
                 <span className="field-static" data-testid="create-ai-difficulty">
-                  启发式（内置）
+                  估价 AI（最强）
                 </span>
               </Field>
             ) : null}
@@ -240,6 +256,21 @@ export function Lobby({ store }: { store: GameStore }): ReactElement {
               ))}
             </select>
           </Field>
+          {aiCount !== '0' && factionMode === 'friendly' ? (
+            <Field label="人机选族顺序">
+              <select
+                data-testid="create-ai-faction-order"
+                value={aiFactionOrder}
+                onChange={(e) => setAiFactionOrder(e.target.value as AIFactionOrder)}
+              >
+                {AI_FACTION_ORDERS.map((order) => (
+                  <option key={order} value={order}>
+                    {AI_FACTION_ORDER_LABEL[order]}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          ) : null}
           <Field label="种子（可选）">
             <input
               data-testid="create-seed"
@@ -375,6 +406,9 @@ export function RoomView({ store }: { store: GameStore }): ReactElement {
           {room.config.playerCount} 人局 · {room.config.lostFleet === false ? '基础版' : 'Lost Fleet'}
           {' · '}
           {FACTION_MODE_LABEL[room.config.factionMode ?? 'random']}
+          {aiCount > 0 && (room.config.factionMode ?? 'random') === 'friendly'
+            ? ` · ${AI_FACTION_ORDER_LABEL[room.config.aiFactionOrder ?? 'alternating']}`
+            : ''}
         </p>
       </section>
 
@@ -412,7 +446,7 @@ export function RoomView({ store }: { store: GameStore }): ReactElement {
                         <>
                           <span className="seat-name">AI 席位</span>
                           <span className="ai-badge" data-testid={`seat-${i}-ai-badge`}>
-                            启发式 · 开局加入
+                            估价 AI · 开局加入
                           </span>
                         </>
                       ) : (

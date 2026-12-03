@@ -196,6 +196,7 @@ select {
   font-size: 13px;
   color: var(--ink);
   padding: 6px 0;
+  white-space: nowrap;
 }
 
 .checkbox-line {
@@ -783,6 +784,108 @@ select {
 .undo-bar .undo-dismiss {
   font-size: min(1.5vh, 11px);
   padding: 2px 10px;
+}
+
+/* 星图行动/AI 播报舞台（伯明翰式串行播报；地图底部居中不挡顶部等待/选择浮层，撤销条出现时上移避让） */
+.action-announce-stack {
+  position: absolute;
+  bottom: 1.4vh;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 26;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  pointer-events: none;
+  max-width: min(92%, 880px);
+}
+
+.action-announce-stack.above-undo {
+  bottom: 6.2vh;
+}
+
+.action-announce {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 14px;
+  border-radius: 10px;
+  border: 1px solid #3b4f7a;
+  background: linear-gradient(180deg, rgba(14, 22, 38, 0.94), rgba(10, 16, 28, 0.88));
+  color: #e8eefb;
+  font-size: min(1.75vh, 13px);
+  line-height: 1.35;
+  white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+  animation: announce-fade var(--announce-ms, 4000ms) ease-in forwards;
+}
+
+.action-announce.ai {
+  border-color: #c98a2e;
+}
+
+.action-announce.round {
+  border-color: #b8483e;
+  color: #ffd9d4;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+.action-announce.thinking {
+  padding: 4px 12px;
+  font-size: min(1.55vh, 12px);
+  color: #f5d9a8;
+  border-color: #7a5a26;
+  animation: none;
+}
+
+.announce-dot,
+.announce-pulse {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 1.5px solid #0b1220;
+  flex: none;
+}
+
+.announce-pulse {
+  animation: flash-pulse 1s ease-in-out infinite;
+}
+
+.announce-who {
+  font-weight: 600;
+  flex: none;
+}
+
+.announce-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.announce-ai-tag {
+  margin-left: 5px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: #c98a2e33;
+  border: 1px solid #c98a2e88;
+  color: #f3c677;
+  font-size: 0.85em;
+}
+
+.draft-order-chip.current {
+  background: #1e2f52;
+  box-shadow: 0 0 0 2px #e0a93e66;
+}
+
+@keyframes announce-fade {
+  0% { opacity: 0; transform: translateY(4px); }
+  5% { opacity: 1; transform: translateY(0); }
+  93% { opacity: 1; }
+  100% { opacity: 0; }
 }
 
 /* 回放控制条（复盘，星图正上方） */

@@ -10,10 +10,12 @@ import {
   applyDraftBid,
   applyDraftPick,
   createDraft,
+  draftAiPickStyle,
   draftFactionPool,
   draftPickableFactions,
   draftResult,
   drawTurnOrder,
+  pickRandomDraftFaction,
 } from '../src/draft.js';
 import type { DraftMode } from '../src/draft.js';
 import type { DraftState } from '@gaia/protocol';
@@ -213,5 +215,82 @@ describe('auction', () => {
     const d = makeDraft('auction');
     pick(d, 0, 'terrans');
     expect(() => pick(d, 1, 'terrans')).toThrowError(/draft_bid/);
+  });
+});
+
+describe('friendly 人机选族顺序（aiOrder）', () => {
+  // 找一个 3 人局中 AI(座位 1) 在顺位上先于真人(座位 0) 的种子，验证 pickSequence 独立于 turnOrder
+  const seed = Array.from({ length: 50 }, (_, s) => s).find((s) => {
+    const order = drawTurnOrder(s, 3);
+    return order.indexOf(1) < order.indexOf(0);
+  })!;
+  const aiSeats = [false, true, true];
+
+  it('human-then-ai-random：真人先选，AI 后按种子随机且遵守探索板正反面互斥', () => {
+    const d = createDraft('friendly', 3, true, seed, { aiSeats, aiOrder: 'human-then-ai-random', assigner: 0 });
+    expect(d.turnOrder.indexOf(1)).toBeLessThan(d.turnOrder.indexOf(0));
+    expect(d.pickSequence).toEqual([0, ...d.turnOrder.filter((s) => s !== 0)]);
+    expect(d.currentActor).toBe(0);
+    pick(d, 0, 'terrans'); // 与 lantids 共用探索板正反面
+    expect(d.picks[0]).toEqual({ faction: 'terrans', bid: 0 });
+    while (!d.finished) {
+      const actor = d.currentActor!;
+      expect(actor).not.toBe(0);
+      const pickable = draftPickableFactions(d);
+      expect(pickable).not.toContain('lantids');
+      const f = pickRandomDraftFaction(d, seed)!;
+      expect(pickable).toContain(f);
+      // 同状态同种子结果确定
+      expect(pickRandomDraftFaction(d, seed)).toBe(f);
+      pick(d, actor, f);
+    }
+    expect(draftResult(d).factions).toHaveLength(3);
+    expect(draftResult(d).factions[0]).toBe('terrans');
+  });
+
+  it('ai-random-then-human：AI 先随机选完，再轮到真人', () => {
+    const d = createDraft('friendly', 3, true, seed, { aiSeats, aiOrder: 'ai-random-then-human', assigner: 0 });
+    expect(d.pickSequence).toEqual([...d.turnOrder.filter((s) => s !== 0), 0]);
+    expect(d.currentActor).not.toBe(0);
+    // AI 阶段真人不可抢选
+    expect(() => pick(d, 0, 'terrans')).toThrowError(expect.objectContaining({ code: 'not-your-turn' }));
+    while (d.currentActor !== 0) {
+      const actor = d.currentActor!;
+      pick(d, actor, pickRandomDraftFaction(d, seed)!);
+    }
+    expect(d.finished).toBe(false);
+    pick(d, 0, 'geodens'); // 此时 baltaks 已被互斥
+    expect(d.finished).toBe(true);
+    expect(draftResult(d).factions[0]).toBe('geodens');
+  });
+
+  it('human-then-assign-ai：真人选完后由 assigner 代 AI 选，结果落在 AI 座位且不覆盖真人', () => {
+    const d = createDraft('friendly', 3, true, seed, { aiSeats, aiOrder: 'human-then-assign-ai', assigner: 0 });
+    pick(d, 0, 'itars');
+    expect(d.currentActor).not.toBe(0);
+    expect(draftAiPickStyle(d)).toBe('assign');
+    // 非 assigner 不能代选
+    expect(() => pick(d, 2, 'xenos')).toThrowError(expect.objectContaining({ code: 'not-your-turn' }));
+    const firstAi = d.currentActor!;
+    pick(d, 0, 'xenos'); // assigner 代 firstAi 选
+    expect(d.picks[0]).toEqual({ faction: 'itars', bid: 0 });
+    expect(d.picks[firstAi]).toEqual({ faction: 'xenos', bid: 0 });
+    expect(d.finished).toBe(false);
+    const secondAi = d.currentActor!;
+    expect(secondAi).not.toBe(firstAi);
+    pick(d, 0, 'hadsch-hallas');
+    expect(d.finished).toBe(true);
+    const res = draftResult(d);
+    expect(res.factions[0]).toBe('itars');
+    expect(res.factions[firstAi]).toBe('xenos');
+    expect(res.factions[secondAi]).toBe('hadsch-hallas');
+  });
+
+  it('alternating：按原洗牌顺位轮流；纯真人房不附加人机字段', () => {
+    const d = createDraft('friendly', 3, true, seed, { aiSeats, aiOrder: 'alternating', assigner: 0 });
+    expect(d.pickSequence).toEqual(d.turnOrder);
+    const humanOnly = createDraft('friendly', 3, true, seed, { aiSeats: [false, false, false], aiOrder: 'human-then-ai-random' });
+    expect(humanOnly.aiOrder).toBeUndefined();
+    expect(humanOnly.pickSequence).toBeUndefined();
   });
 });

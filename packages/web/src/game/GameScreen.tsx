@@ -28,6 +28,7 @@ import { FACTIONS, FINAL_RANK_VP, FINAL_SCORING, finalCount, mapNeighbors } from
 import type { Action, BoardActionId, BuildingType, FederationTokenId, FinalTileId, GameState, HexKey, PlayerIndex, ShipActionId, ShipId, SpecialActionId } from '@gaia/engine';
 import { actorOf } from '@gaia/protocol';
 import type { FilteredState } from '@gaia/protocol';
+import { ActionAnnouncement } from './ActionAnnouncement';
 import { flashForAction, chargeTriggerHex } from './actionFlash';
 import type { ActionFlash } from './actionFlash';
 import { BUILDING_COLOR_FILTER, buildingImage } from '../assets';
@@ -655,6 +656,15 @@ export function GameScreen({ store }: { store: GameStore }): ReactElement {
         {/* 中央：星图 + 底部横条（舰队 2×2 + 助推器池） */}
         <section className="center-panel">
           <div className="map-area">
+            <ActionAnnouncement
+              state={state}
+              seq={s.seq}
+              log={s.log}
+              nicknames={nicknames}
+              aiSeats={state.players.map((_, i) => s.room?.seats[i]?.isAI)}
+              thinkingSeats={s.thinkingSeats}
+              aboveUndo={undoBarVisible}
+            />
             {/* 撤销条：我本回合行动提交后浮出（增量 + [撤销]/[完成]；
                 真人对手行动后或充能响应后不显示；[完成]= 提交 confirm-turn 放行对方） */}
             {undoBarVisible ? (

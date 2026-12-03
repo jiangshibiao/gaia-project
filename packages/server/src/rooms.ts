@@ -21,7 +21,7 @@
 import { randomBytes } from 'node:crypto';
 import { createRng } from '@gaia/engine';
 import type { FactionId, GameState, PlayerIndex } from '@gaia/engine';
-import type { AIDifficulty, AISeatConfig, DraftState, RoomConfig, RoomState } from '@gaia/protocol';
+import type { AIDifficulty, AIFactionOrder, AISeatConfig, DraftState, RoomConfig, RoomState } from '@gaia/protocol';
 import { resolveAgentPlugin } from '@gaia/llm';
 import { DraftError, applyDraftBid, applyDraftPick, buildDraftPreview, createDraft, draftFactionPool, draftResult, drawTurnOrder } from './draft.js';
 
@@ -109,6 +109,7 @@ export function toRoomState(room: Room): RoomState {
       playerCount: room.config.playerCount,
       lostFleet: room.config.lostFleet ?? true,
       factionMode: room.config.factionMode ?? 'random',
+      ...(room.config.aiFactionOrder !== undefined ? { aiFactionOrder: room.config.aiFactionOrder } : {}),
       ...(room.config.aiSeats !== undefined
         ? { aiSeats: room.config.aiSeats.map((a) => ({ ...a })) }
         : {}),
@@ -142,6 +143,12 @@ export class RoomManager {
       config.factionMode !== 'auction'
     ) {
       throw new RoomError('invalid-config', `factionMode 须为 friendly/random/auction，收到 ${String(config.factionMode)}`);
+    }
+    if (config.aiFactionOrder !== undefined && !AI_FACTION_ORDERS.has(config.aiFactionOrder)) {
+      throw new RoomError(
+        'invalid-config',
+        `aiFactionOrder 须为 ${[...AI_FACTION_ORDERS].join('/')}，收到 ${String(config.aiFactionOrder)}`,
+      );
     }
     if (config.aiSeats !== undefined) {
       validateAISeats(config.aiSeats, config.playerCount);
@@ -230,8 +237,11 @@ export class RoomManager {
         n += 1;
         room.seats[i] = {
           seat: i as PlayerIndex,
-          // 指定了插件 spec 时昵称带插件短名（否则沿用难度标签）。
-          nickname: `AI-${n}（${cfg.spec?.replace(/^builtin:/, '') ?? DIFFICULTY_LABEL[cfg.difficulty]}）`,
+          // 显式 builtin:eval 标注为当前最强估价插件；其他 spec 带插件短名，缺省沿用难度标签。
+          nickname:
+            cfg.spec === 'builtin:eval'
+              ? `AI-${n} · 估价`
+              : `AI-${n}（${cfg.spec !== undefined ? cfg.spec.replace(/^builtin:/, '') : DIFFICULTY_LABEL[cfg.difficulty]}）`,
           token: generateToken(), // 伪造 token：不进 tokenIndex
           connected: true,
           isAI: true,
@@ -244,7 +254,12 @@ export class RoomManager {
       // friendly/auction：先落地 seed 并进入 draft 阶段；factions/startingVp 待
       // draft 全员就绪后由 confirmDraft 按结果落地（见 draft.ts）。
       // draft 顺位即对局行动顺序（同一洗牌）；preview 与真实开局一致。
-      room.draft = createDraft(factionMode, room.config.playerCount, room.config.lostFleet ?? true, room.seed);
+      const firstHuman = room.seats.find((s) => s !== null && !s.isAI)?.seat;
+      room.draft = createDraft(factionMode, room.config.playerCount, room.config.lostFleet ?? true, room.seed, {
+        aiSeats: room.seats.map((s) => s?.isAI === true),
+        ...(room.config.aiFactionOrder !== undefined ? { aiOrder: room.config.aiFactionOrder } : {}),
+        ...(firstHuman !== undefined ? { assigner: firstHuman } : {}),
+      });
       room.turnOrder = room.draft.turnOrder;
       room.preview = buildDraftPreview(room.seed, room.config.playerCount, room.config.lostFleet ?? true);
       return room;
@@ -359,6 +374,13 @@ const DIFFICULTY_LABEL: Record<AIDifficulty, string> = {
 };
 
 const AI_DIFFICULTIES: ReadonlySet<string> = new Set(['easy', 'normal', 'hard']);
+
+const AI_FACTION_ORDERS: ReadonlySet<AIFactionOrder> = new Set<AIFactionOrder>([
+  'human-then-ai-random',
+  'human-then-assign-ai',
+  'ai-random-then-human',
+  'alternating',
+]);
 
 function validateAISeats(aiSeats: AISeatConfig[], playerCount: number): void {
   if (!Array.isArray(aiSeats) || aiSeats.length > playerCount - 1) {
