@@ -7073,3 +7073,11 @@ R1–R4 已登船主决策点（936 个座位回合），并与 78 桌真人日�
   - **其余 18 个全部掉分，合计 −228 VP（均 −12.0 VP/包）**。
 - **结论**：此前 `closingFedChainMult`（−0.050 VP）与 `endgameBuildFederationMult`（−0.375 VP）的负结论**并非 `closingValue` 近视造成的误判**——即便用完全真实的四家轮转与终局结算，在 AI 自对弈均衡下，R5 花 2–3 手铺矿凑联邦也会让渡价值更高的科研里程碑、高级片与船格节奏。**正式关闭「R4–R5 多手/跨轮凑联邦包」方向。**
 - 另核实 `upgrade.chargeOfferMult=0`（无额外送能惩罚）、`chargePenalty`（日志 712 / 3084 行封板）。生产代码零改动。
+
+### 收官推演 Top-3 按行动落点去重消融（`endgameRollout.diverseCandidates=true`，16 桌 −0.531 VP，已撤回）
+
+- **假设**：`r6RolloutCandidates` 取单步收官分 `ranked.slice(0, 3)` 时，常被同一建筑升级的 3 个拿板/升轨载荷占满，挤占联邦/公共魔力格/船格的推演名额；保持 `maxCandidates=5` 不变，按行动落点键（`up:hex:to`、`mine:hex`、`res:track`、`fed`、`ship:ship:action`、`board:action`）去重取前 3，或能释放推演槽位。
+- **结果**（`230101–230116` 16 桌，4 进程）：
+  - 默认 `false` 4 桌 smoke 逐指标零差异；
+  - 候选开启后 **−0.531 VP**（125.578 vs 126.109）、普通联邦 −0.047、登船 −0.109、科研 −0.109。
+- **证伪机理**：在 R5–R6，`closingValue`/`remainingResearchValue` 对「同一升级配哪张科技片能在末轮多兑现一次船格/科研」的近似并不精确，对**同一落点的多个拿板载荷**跑真实整局推演恰恰提供了高价值的精细套利；而按落点去重后挤进来的低位结构候选在真实终局中本就更差（与日志 6860 行 `maxCandidates=7` −0.141 VP 同源）。不采纳，开关与测试已精确撤回至 `d035979`。
