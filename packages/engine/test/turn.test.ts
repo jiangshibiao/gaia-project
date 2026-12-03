@@ -9,11 +9,16 @@ import {
   cashOutVp,
   enumerateActions,
   FACTIONS,
+  FINAL_SCORING,
+  finalCount,
+  finalCounts,
   finalResourceVp,
   RESEARCH_TRACKS,
   type Action,
+  type FinalCondition,
   type GameConfig,
   type GameState,
+  type HexKey,
   type ResourceGain,
 } from '../src/index.js';
 import { actionPhase, completeSetup, legalOf } from './helpers.js';
@@ -300,5 +305,51 @@ describe('setupTurnHold（setup 阶段确认闸）', () => {
     expect(s.turnHold).toBeNull();
     expect(s.setupQueue[0]).toBe(1);
     expect(setupLegal(s).some((a) => a.type === 'place-initial-mine')).toBe(true);
+  });
+});
+
+describe('finalCounts 单次扫图批量终局计数', () => {
+  const ALL_CONDITIONS = [...new Set(Object.values(FINAL_SCORING).map(d => d.condition))] as FinalCondition[];
+
+  it('与逐座 finalCount 在全部终局条件下逐值一致（含兰提达附加矿、Lost Planet、PI-学院距离），原地修改后无陈旧缓存', () => {
+    const state = newGame({ ...CONFIG_4P, factions: ['lantids', 'taklons', 'nevlas', 'itars'] });
+    state.phase = 'action';
+    state.round = 4;
+    state.setupStage = null;
+    state.setupQueue = [];
+    const keys = (Object.keys(state.map) as HexKey[]).filter(k => state.map[k]!.ship === undefined && state.map[k]!.sector !== 'interspace');
+
+    const assertAllMatch = () => {
+      const batch = finalCounts(state, ALL_CONDITIONS);
+      for (let seat = 0; seat < 4; seat++) {
+        for (let c = 0; c < ALL_CONDITIONS.length; c++) {
+          expect(batch[seat]![c], `seat=${seat} cond=${ALL_CONDITIONS[c]}`).toBe(finalCount(state, seat as 0 | 1 | 2 | 3, ALL_CONDITIONS[c]!));
+        }
+      }
+    };
+    assertAllMatch();
+
+    // 手术构造：PI + 两座学院距离、深空建筑、兰提达附加矿（对手建筑主与附加矿主双方计数）、Lost Planet、联邦标记
+    const [h0, h1, h2, h3, h4] = keys;
+    state.map[h0!]!.building = { type: 'pi', player: 1 };
+    state.map[h1!]!.building = { type: 'ac1', player: 1 };
+    state.map[h2!]!.building = { type: 'ac2', player: 1 };
+    const deep = keys.find(k => state.map[k]!.deepSpace)!;
+    state.map[deep]!.building = { type: 'mine', player: 2 };
+    state.map[h3!]!.building = { type: 'ts', player: 1 };
+    state.map[h3!]!.additionalMine = 0; // 兰提达在座 1 TS 上放附加矿
+    state.map[h3!]!.federations = [0, 1];
+    state.map[h4!]!.planet = 'lost';
+    state.map[h4!]!.satelliteOf = 3;
+    state.players[3]!.lostPlanetPlaced = true;
+    state.players[0]!.artifacts.push({ id: 'art-asteroid' } as never);
+    assertAllMatch();
+    expect(finalCounts(state, ['structure'])[0]![0]).toBe(finalCount(state, 0, 'structure'));
+    expect(finalCounts(state, ['structure'])[1]![0]).toBe(finalCount(state, 1, 'structure'));
+
+    // 同一 state 原地再改：扇区/距离/计数必须立即反映新状态
+    state.map[h2!]!.building = { type: 'mine', player: 0 };
+    delete state.map[h3!]!.additionalMine;
+    assertAllMatch();
   });
 });

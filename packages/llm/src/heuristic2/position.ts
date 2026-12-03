@@ -23,12 +23,11 @@ import {
   enumerateActions,
   colonizedHexes,
   countUnits,
-  finalCount,
+  finalCounts,
   finalResourceVp,
   gainResources,
   hexesWithinTwo,
   rangeOf,
-  type FinalCondition,
   type Action,
   type FreeConversionId,
   type GameState,
@@ -58,14 +57,14 @@ function rankExpectation(counts: number[], seat: PlayerIndex): number {
 /** 终局计分零和位次期望（两块终局板合计；族 hook 可修正单项）。 */
 function finalExpectation(ctx: EvalCtx): number {
   const { state, seat } = ctx;
+  const defs = state.board.finalScoring.map(id => FINAL_SCORING[id]);
+  const allCounts = finalCounts(state, defs.map(d => d.condition));
   let total = 0;
-  for (const tileId of state.board.finalScoring) {
-    const def = FINAL_SCORING[tileId];
-    if (def === undefined) continue;
-    const cond: FinalCondition = def.condition;
-    const counts = state.players.map((_, i) => finalCount(state, i, cond));
+  for (let t = 0; t < defs.length; t++) {
+    const def = defs[t]!;
+    const counts = allCounts.map(row => row[t]!);
     let v = rankExpectation(counts, seat);
-    v = ctx.hooks.adjustFinal?.(v, cond, ctx) ?? v;
+    v = ctx.hooks.adjustFinal?.(v, def.condition, ctx) ?? v;
     total += v;
   }
   return total * ctx.cfg.final.weight;

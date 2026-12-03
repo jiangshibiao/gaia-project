@@ -16,7 +16,7 @@ import {
   countUnits,
   createFederationQuote,
   enumerateActions,
-  finalCount,
+  finalCounts,
   gainPowerTokensToBowl3,
   moveGaiaPowerToBowl,
   rangeOf,
@@ -169,11 +169,12 @@ function projectMyNextRound(state: GameState, seat: PlayerIndex): GameState {
 }
 
 function finalRankExpectation(state: GameState, seat: PlayerIndex): number {
+  const defs = state.board.finalScoring.map(id => FINAL_SCORING[id]);
+  const allCounts = finalCounts(state, defs.map(d => d.condition));
   let total = 0;
-  for (const tileId of state.board.finalScoring) {
-    const def = FINAL_SCORING[tileId];
-    if (def === undefined) continue;
-    const counts = state.players.map((_, i) => finalCount(state, i, def.condition));
+  for (let t = 0; t < defs.length; t++) {
+    const def = defs[t]!;
+    const counts = allCounts.map(row => row[t]!);
     const field = state.config.playerCount <= 2 && def.neutralValue !== null ? [...counts, def.neutralValue] : counts;
     const mine = counts[seat]!;
     if (mine === 0) continue;

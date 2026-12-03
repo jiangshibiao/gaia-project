@@ -25,7 +25,7 @@ export { stableStringify } from './serialize.js';
 export { IllegalActionError } from './errors.js';
 
 // 计分与建筑 pv（测试与消费方查询用）
-export { cashOutVp, roundPassVp, countUnits, finalCount, finalResourceVp, finalScoring } from './score.js';
+export { cashOutVp, roundPassVp, countUnits, finalCount, finalCounts, finalResourceVp, finalScoring } from './score.js';
 export { buildingPowerValue, passiveChargeQuote, previewActionCharge, previewPassiveCharge } from './actions/charge.js';
 export { nearbyFederationAdditions, federationPvOf, enumerateFederationShapes, enumerateFormFederation, federationSatelliteBudget, createFederationQuote, type FederationShape } from './actions/federation.js';
 export { computeMineTarget, enumerateBuildMine, rangeOf, rangeSources, terraformStepsFor } from './actions/mine.js';

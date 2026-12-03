@@ -6870,3 +6870,15 @@ R1–R4 已登船主决策点（936 个座位回合），并与 78 桌真人日�
 - **证伪机理**：`H` 并非 `evaluateState` 的“粗糙近似”，而是专门与多手推演共适应的**去重轮首模型**——`evaluateState` 未去重地全额计入 `shipUnlockValue = 3 × roundsLeft`（而 `H` 乘 `shipMult=0.4`）与收入/科技片双重计价，在多手推演终点会系统性放大登船与收入项、挤占科研与成簇；`H` 的 `shipMult=0.4 / stockMult=0.6 / incomeMult=0.85 / mineAssetMult=0.5` 是多手推演不可或缺的平衡项。**明确封板：不得在 `roundRollout` 终点用 `evaluateState` 替代 `H`。** 开关已精确撤回，代码恢复零差异。
 
 跑批目录：`goal-ues1-230101`。
+
+### R5 改选 margin 消融、执行健康度审计与 18 族人机分族对照
+
+1. **`endgameRollout.r5Margin=1`（叠加 `r5MaxTurns=3`，16 桌）**：**−0.609 VP**（普通联邦 +0.031，但登船 −0.109、科研 −0.234），与无 margin 的 `r5MaxTurns=3`（80 桌 −0.59 VP）指纹一致。证实 R5 多手推演掉分主因是**针对禁用 MPC 的较弱内部推演策略做优化带来的策略失配**，而非 <1 VP 混沌噪声；`r5Margin` 已精确撤回，保持 `r5MaxTurns=1`。
+2. **执行健康度审计（`goal-noop-audit.ts`，8 桌 1,844 次主决策，`GAIA_DEBUG_EVAL_ERRORS=1`）**：**评分异常 0 次**；纯空转仅 **1 次空碗 `tech9`**（占 0.05%，15 次 `tech9` 中 1 次），不存在隐藏的执行崩溃或空转漏分。
+3. **18 族人机均分对照（BGA 78 桌 312 座 = 167.93 VP vs 当前 AI 四池 320 桌 1,280 座 = 125.11 VP）**：
+   - 差距最大三族：**Firaks**（真人 189.3 vs AI 130.2 / 1.69 联邦，**−59.1**）、**Taklons**（168.4 vs 110.8 / 1.68，**−57.7**）、**Nevlas**（160.7 vs 112.0 / 1.56，**−48.7**）；其次 Hadsch-Hallas（−46.3）、Lantids（−46.2）、Ambas（−45.3）。
+   - 结构亮点：**Ivits AI 人均普通联邦已达 3.08**（130.6 VP）、**Bescods 2.47**（133.0 VP），证明 3+ 联邦在现有引擎/估价下完全可达。
+   - **Firaks 升降机审计（`goal-firaks-elevator-audit.ts`）**：当前 AI Firaks 建成 PI 后（样本 3 席 R2、1 席 R3）**R2–R5 每轮 100% 使用 `firaks-down`（15/15），R4 同轮重升 Lab 3/4**——`firaks.ts` 的电梯机制已充分兑现；差距源于真人 70% 在 R1 即建 PI 的更早启动（但日志 1189/3156 行已封板早 PI 权重/日程）与全局扩张/蹭魔体量差距。
+   - **Taklons / Nevlas 边界提醒**：`brainstoneExactCost`（6440 行）、`tech9` 反事实、Nevlas `pw-k` 限制（6242 行）均已封板；后续若攻这两族，需从**人类实盘中的脑石/魔力转化节奏**出发，寻找现有规则/估价之外的机制性缺口。
+
+跑批目录：`goal-r5t3m1-230101`、`goal-ues1-230101`。

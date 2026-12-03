@@ -8,7 +8,7 @@
 import type { GameState, HexState, PlayerIndex, PlayerState } from './types.js';
 import type { HexKey } from './hex.js';
 import { hexDistance, parseHexKey } from './hex.js';
-import { colonizedHexes, mapKeys } from './map.js';
+import { mapKeys } from './map.js';
 import { FINAL_RANK_VP, FINAL_SCORING, type FinalCondition } from './data/scoring.js';
 import { BUILDING_POWER_VALUE } from './data/prices.js';
 import { BOOSTERS } from './data/boosters.js';
@@ -72,16 +72,41 @@ function isColonizedBy(hex: HexState, idx: PlayerIndex): boolean {
   );
 }
 
+/** 每图扇区 → 位下标映射（扇区属 setup 常量，与 mapKeys 同生命周期；不缓存可变殖民状态）。 */
+const SECTOR_BITS_CACHE = new WeakMap<Record<HexKey, HexState>, Map<string, number>>();
+
+function sectorBitsOf(map: Record<HexKey, HexState>): Map<string, number> {
+  let bits = SECTOR_BITS_CACHE.get(map);
+  if (bits === undefined) {
+    bits = new Map();
+    for (const key of mapKeys(map)) {
+      const sector = map[key]!.sector;
+      if (sector === 'interspace' || bits.has(sector)) continue;
+      bits.set(sector, bits.size);
+    }
+    SECTOR_BITS_CACHE.set(map, bits);
+  }
+  return bits;
+}
+
+function popcount32(x: number): number {
+  x -= (x >>> 1) & 0x55555555;
+  x = (x & 0x33333333) + ((x >>> 2) & 0x33333333);
+  return (((x + (x >>> 4)) & 0x0f0f0f0f) * 0x01010101) >>> 24;
+}
+
 /** 已殖民的深空扇区数（Lost Planet 所在深空扇区也算）。 */
 function colonizedDeepSpaceSectors(state: GameState, idx: PlayerIndex): number {
-  const sectors = new Set<string>();
+  const bits = sectorBitsOf(state.map);
+  let mask = 0;
   for (const key of mapKeys(state.map)) {
     const hex = state.map[key]!;
     if (hex.deepSpace && isColonizedBy(hex, idx)) {
-      sectors.add(hex.sector);
+      const bit = bits.get(hex.sector);
+      if (bit !== undefined) mask |= 1 << bit;
     }
   }
-  return sectors.size;
+  return popcount32(mask);
 }
 
 /**
@@ -91,14 +116,16 @@ function colonizedDeepSpaceSectors(state: GameState, idx: PlayerIndex): number {
  * （那边走 colonizedSectors 触发列表，不动）。
  */
 function colonizedSpaceSectors(state: GameState, idx: PlayerIndex): number {
-  const sectors = new Set<string>();
+  const bits = sectorBitsOf(state.map);
+  let mask = 0;
   for (const key of mapKeys(state.map)) {
     const hex = state.map[key]!;
     if (!hex.deepSpace && hex.sector !== 'interspace' && isColonizedBy(hex, idx)) {
-      sectors.add(hex.sector);
+      const bit = bits.get(hex.sector);
+      if (bit !== undefined) mask |= 1 << bit;
     }
   }
-  return sectors.size;
+  return popcount32(mask);
 }
 
 /** 计数单位（助推器 passVp / 高级板 once/pass / qic 行动等共用）。 */
@@ -171,13 +198,24 @@ function piAcademyDistance(state: GameState, idx: PlayerIndex): number {
   return best;
 }
 
+/** 与 colonizedHexes(...).length 等价的零数组分配计数。 */
+function colonizedStructureCount(state: GameState, idx: PlayerIndex): number {
+  let n = 0;
+  for (const key of mapKeys(state.map)) {
+    const hex = state.map[key]!;
+    if (hex.additionalMine === idx) n++;
+    else if (hex.building !== undefined && hex.building.player === idx && BUILDING_POWER_VALUE[hex.building.type] > 0) n++;
+  }
+  return n;
+}
+
 /** 某玩家在某终局条件下的计数。 */
 export function finalCount(state: GameState, idx: PlayerIndex, condition: FinalCondition): number {
   const p = state.players[idx]!;
   switch (condition) {
     case 'structure':
       // Lost Planet 的矿算一个 structure。
-      return colonizedHexes(state.map, idx).length + (p.lostPlanetPlaced ? 1 : 0);
+      return colonizedStructureCount(state, idx) + (p.lostPlanetPlaced ? 1 : 0);
     case 'structure-fed': {
       let n = 0;
       for (const key of mapKeys(state.map)) {
@@ -205,6 +243,91 @@ export function finalCount(state: GameState, idx: PlayerIndex, condition: FinalC
   }
 }
 
+/**
+ * 单次扫图批量计算所有玩家在多个终局条件下的计数（返回 [seat][conditionIdx]）。
+ * 与逐座调用 finalCount 逐值一致；只缓存 setup 恒定的扇区位号，不缓存任何可变建筑状态。
+ */
+export function finalCounts(state: GameState, conditions: readonly FinalCondition[]): number[][] {
+  const n = state.players.length;
+  if (conditions.length === 0) return state.players.map(() => []);
+  const needStructure = conditions.includes('structure');
+  const needFed = conditions.includes('structure-fed');
+  const needGaia = conditions.includes('gaia');
+  const needAsteroid = conditions.includes('asteroid');
+  const needSpace = conditions.includes('sector');
+  const needDeep = conditions.includes('deep-space');
+  const needDist = conditions.includes('pi-academy-distance');
+
+  const structure = new Int32Array(n);
+  const structureFed = new Int32Array(n);
+  const gaia = new Int32Array(n);
+  const asteroid = new Int32Array(n);
+  const spaceMask = new Int32Array(n);
+  const deepMask = new Int32Array(n);
+  const piHex: (HexKey | null)[] = new Array<HexKey | null>(n).fill(null);
+  const ac1Hex: (HexKey | null)[] = new Array<HexKey | null>(n).fill(null);
+  const ac2Hex: (HexKey | null)[] = new Array<HexKey | null>(n).fill(null);
+  const bits = needSpace || needDeep ? sectorBitsOf(state.map) : null;
+
+  for (const key of mapKeys(state.map)) {
+    const hex = state.map[key]!;
+    const b = hex.building;
+    if (needGaia && hex.planet === 'gaia' && b !== undefined) gaia[b.player]!++;
+    if (needAsteroid && hex.planet === 'asteroid' && b !== undefined) asteroid[b.player]!++;
+    if (needDist && b !== undefined) {
+      if (b.type === 'pi') piHex[b.player] = key;
+      else if (b.type === 'ac1') ac1Hex[b.player] = key;
+      else if (b.type === 'ac2') ac2Hex[b.player] = key;
+    }
+    const addMine = hex.additionalMine;
+    const bOwner = b !== undefined && BUILDING_POWER_VALUE[b.type] > 0 ? b.player : undefined;
+    const lostOwner = hex.planet === 'lost' ? hex.satelliteOf : undefined;
+    if (needStructure) {
+      if (addMine !== undefined) structure[addMine]!++;
+      if (bOwner !== undefined) structure[bOwner]!++;
+    }
+    const bit = bits !== null && hex.sector !== 'interspace' ? bits.get(hex.sector) : undefined;
+    const creditOwner = (owner: PlayerIndex): void => {
+      if (needFed && hex.federations.includes(owner)) structureFed[owner]!++;
+      if (bit !== undefined) {
+        if (hex.deepSpace) deepMask[owner]! |= 1 << bit;
+        else spaceMask[owner]! |= 1 << bit;
+      }
+    };
+    if (addMine !== undefined) creditOwner(addMine);
+    if (bOwner !== undefined) creditOwner(bOwner);
+    if (lostOwner !== undefined) creditOwner(lostOwner);
+  }
+
+  return state.players.map((p, i) => conditions.map((cond) => {
+    switch (cond) {
+      case 'structure': return structure[i]! + (p.lostPlanetPlaced ? 1 : 0);
+      case 'structure-fed': return structureFed[i]!;
+      case 'planet-type': return p.colonizedPlanetTypes.length;
+      case 'gaia': return gaia[i]!;
+      case 'sector': return popcount32(spaceMask[i]!);
+      case 'satellite': return p.satellites + p.spaceStations;
+      case 'asteroid': {
+        let extra = 0;
+        for (const a of p.artifacts) if (a.id === 'art-asteroid') extra++;
+        return asteroid[i]! + extra;
+      }
+      case 'deep-space': return popcount32(deepMask[i]!);
+      case 'pi-academy-distance': {
+        const pi = piHex[i];
+        const ac1 = ac1Hex[i];
+        const ac2 = ac2Hex[i];
+        if (pi === null || pi === undefined || (ac1 === null || ac1 === undefined) && (ac2 === null || ac2 === undefined)) return 0;
+        const origin = parseHexKey(pi);
+        let best = 0;
+        if (ac1 !== null && ac1 !== undefined) best = Math.max(best, hexDistance(origin, parseHexKey(ac1)));
+        if (ac2 !== null && ac2 !== undefined) best = Math.max(best, hexDistance(origin, parseHexKey(ac2)));
+        return best;
+      }
+    }
+  }));
+}
+
 /** 玩家此刻 Pass 可以结算的推进片与高级科技板分数。 */
 export function roundPassVp(state: GameState, seat: PlayerIndex): number {
   const p = state.players[seat]!;
@@ -219,10 +342,11 @@ export function roundPassVp(state: GameState, seat: PlayerIndex): number {
   return vp;
 }
 
-/** 一张终局板给各座位的 VP，含两人局中立位、零计数、并列向下取整。 */
-function finalTileAwards(state: GameState, tile: GameState['board']['finalScoring'][number]): number[] {
+/** 一张终局板按已算好的各座计数给分，含两人局中立位、零计数、并列向下取整。 */
+function finalTileAwardsFromCounts(
+  state: GameState, tile: GameState['board']['finalScoring'][number], counts: number[],
+): number[] {
   const def = FINAL_SCORING[tile];
-  const counts = state.players.map((_, i) => finalCount(state, i, def.condition));
   const field = state.config.playerCount <= 2 && def.neutralValue !== null ? [...counts, def.neutralValue] : counts;
   return counts.map(count => {
     if (count === 0) return 0;
@@ -242,14 +366,20 @@ export function cashOutVp(state: GameState, seat: PlayerIndex): number {
   const p = state.players[seat]!;
   if (state.phase === 'game-over') return p.vp;
   const pass = state.passedPlayers.includes(seat) ? 0 : roundPassVp(state, seat);
-  const ranking = state.board.finalScoring.reduce((sum, tile) => sum + finalTileAwards(state, tile)[seat]!, 0);
+  const tiles = state.board.finalScoring;
+  const allCounts = finalCounts(state, tiles.map(t => FINAL_SCORING[t].condition));
+  let ranking = 0;
+  for (let t = 0; t < tiles.length; t++) {
+    ranking += finalTileAwardsFromCounts(state, tiles[t]!, allCounts.map(row => row[t]!))[seat]!;
+  }
   return p.vp + pass + ranking + finalResearchVp(p) + finalResourceVp(p);
 }
 
 /** 终局计分（原地修改）：排名、研究与剩余资源入账后确定胜者。 */
 export function finalScoring(state: GameState): void {
-  for (const tile of state.board.finalScoring) {
-    finalTileAwards(state, tile).forEach((vp, i) => addVp(state.players[i]!, vp));
+  const allCounts = finalCounts(state, state.board.finalScoring.map(t => FINAL_SCORING[t].condition));
+  for (const [t, tile] of state.board.finalScoring.entries()) {
+    finalTileAwardsFromCounts(state, tile, allCounts.map(row => row[t]!)).forEach((vp, i) => addVp(state.players[i]!, vp));
   }
   for (const p of state.players) addVp(p, finalResearchVp(p));
 
