@@ -58,7 +58,7 @@ export const EVAL_OVERRIDES: DeepPartial<Cfg> = {
   },
   upgrade: { tsBonus: 8, ac2QicOutletMult: 1, finalAcademyAction: true },
   boardAction: { oreMineUnlockMult: 0.5 },
-  leaf: { endgameFromRound: 5, endgameActionWeight: 0.2, endgameResearchBudget: true, endgameFutureMult: 1, endgameOreSatelliteMult: 1, endgamePrivateActions: true, endgamePassPointTile: true, endgamePassMineSupply: true, endgamePassArtifact: true, exactRound6Resources: true, fedGroup2Mult: 0, fedGroup3Mult: 0, endgameRollout: { enabled: true, minRound: 5, r5MaxTurns: 1, maxTurns: 6 } },
+  leaf: { endgameFromRound: 5, endgameActionWeight: 0.2, endgameResearchBudget: true, endgameFutureMult: 1, endgameOreSatelliteMult: 1, endgamePrivateActions: true, endgamePassPointTile: true, endgamePassMineSupply: true, endgamePassArtifact: true, exactRound6Resources: true, fedGroup2Mult: 0, fedGroup3Mult: 0, endgameRollout: { enabled: true, minRound: 5, r5MaxTurns: 1, maxTurns: 6, shipVpBeforePass: true } },
   pass: { tempoPenaltyPerRound: 1.5 },
   phase: { late: { expansionMult: 1 } },
   resources: { spendPower: 1.8 },

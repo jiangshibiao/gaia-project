@@ -498,6 +498,8 @@ export interface Cfg {
       fundedPrefixes: boolean;
       /** 进行中的多步筹资是否还原为完整序列参与终局推演复核（默认 'none'=直接放行；'round6'=仅第六轮；'all'=R5–R6）。 */
       verifyPayments: 'none' | 'round6' | 'all';
+      /** R5 已决定直接 Pass 且仍能支付飞船 VP 计分格时，用真实整局推演比较立即兑现与留 QIC 到 R6（默认 false）。 */
+      shipVpBeforePass: boolean;
     };
   };
   /** 自我深搜：只展开我的行动序列，对手可占位或用单步估价引导。 */
@@ -979,7 +981,7 @@ export const BASE_CFG: Cfg = {
     // 快速 eval 关闭第 2/3 簇额外权重，60 种子配对后 VP 与科技改善、联邦不变。
     fedGroup2Mult: 0.35,
     fedGroup3Mult: 0.2,
-    endgameRollout: { enabled: false, minRound: 6, maxTurns: 3, r5MaxTurns: 2, maxCandidates: 5, fundedPrefixes: false, verifyPayments: 'none' },
+    endgameRollout: { enabled: false, minRound: 6, maxTurns: 3, r5MaxTurns: 2, maxCandidates: 5, fundedPrefixes: false, verifyPayments: 'none', shipVpBeforePass: false },
   },
   selfSearch: {
     // depth4+6000 为当前平衡点：depth5 紧帽均分更高但最高均值下降（深度抬

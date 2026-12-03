@@ -30,7 +30,7 @@ import { federationPlanBonus } from './federation-plan.js';
 import { chooseWithMcts, mctsWindowEnabled } from './mcts.js';
 import { adjustOpeningPlan, openingPlanApplies, type OpeningPlanId } from './opening-plan.js';
 import { reevaluateWithRoundRollout } from './round-rollout.js';
-import { chooseWithR6Rollout } from './endgame-rollout.js';
+import { betterShipVpBeforePass, chooseWithR6Rollout } from './endgame-rollout.js';
 
 export interface EvalPluginOptions {
   meta: AgentPluginMeta;
@@ -351,6 +351,15 @@ export function createEvalPlugin(opts: EvalPluginOptions): AgentPlugin {
             if (exchange) {
               lastReason = opts.meta.name + ': 兑换后可建研究所并降级实验室';
               return exchange;
+            }
+          }
+          const egRollout = evalCtx(state, seat, overrides).cfg.leaf.endgameRollout;
+          if (state.round === 5 && payment === undefined && selected.type === 'pass' &&
+              egRollout.enabled && egRollout.shipVpBeforePass) {
+            const better = betterShipVpBeforePass(state, seat, selected, legal, createBaseAgent);
+            if (better !== null) {
+              lastReason = `${opts.meta.name}: R5 Pass 前经真实终局推演优先兑现飞船计分格`;
+              return better;
             }
           }
           if (!state.config.lostFleet || p.faction !== 'baltaks' || state.phase !== 'action' ||

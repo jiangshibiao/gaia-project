@@ -146,7 +146,7 @@ Etchelon/boardgamers viewer/uiqoo/Feuerland/BGG 等公开来源重建（约 300 
   科学顶退款可继续研究，人工智能轨所得 QIC 可付船费。第五轮估算最后一次收入、换片收益及船格刷新。
   按具体行动费用比较立即执行与先兑换后执行。
   续付前核对完整局面与合法行动。生产 `leaf.endgameFromRound=5`、`leaf.endgameActionWeight=0.2`（设为 null 可复现旧决策）、`leaf.endgameFutureMult=1`（后续可执行联邦/研究/船格不打七折）、`leaf.endgameOreSatelliteMult=1`（循环魔豆不足但余矿可 `o-t` 补足卫星费时，按扣除缺豆矿成本后的净收益计入联邦报价）。仅关闭末轮多级研究估价用 `leaf.endgameResearchBudget=false`。
-- `endgame-rollout.ts`（生产 `leaf.endgameRollout={ enabled: true, minRound: 5, r5MaxTurns: 1, maxTurns: 6, maxCandidates: 5 }`）：第五轮第 1 个与第六轮前 6 个干净主决策点（无 pending/turnHold/进行中筹资）将首选与至多 5 个候选首步在四家禁用该开关的基线策略下**真实推演至终局**，按精确 `cashOutVp` 严格更高才改选首步；单局耗时约 30–34s。
+- `endgame-rollout.ts`（生产 `leaf.endgameRollout={ enabled: true, minRound: 5, r5MaxTurns: 1, maxTurns: 6, maxCandidates: 5, shipVpBeforePass: true }`）：第五轮第 1 个与第六轮前 6 个干净主决策点（无 pending/turnHold/进行中筹资）将首选与至多 5 个候选首步在四家禁用该开关的基线策略下**真实推演至终局**，按精确 `cashOutVp` 严格更高才改选首步；`shipVpBeforePass` 在 R5 决定直接 Pass（无筹资前缀）且仍能支付火星/日蚀 VP 格时，同样以整局终分仲裁「立即刷格 vs 留 Q 到 R6」（防止共享船格被对手抢或末轮手数不足）。单局耗时约 19–24s。
 - 第六轮形成联邦前，按真实版图查询最少卫星。可以把矿石换成普通魔豆，伊维茨可以补 QIC。
   只有整条兑换和联邦结算优于原行动才启动。每一步都用当时的合法行动复核。
 - 导航五级放置失落星时，射程为 4，未覆盖的射程科技片再加 1。新局以放置时的科技片、拿板付款后的库存及同手已收到的 QIC 为准。拿到或盖住射程片当手生效，格伦人建成 QIC 学院当手可以使用新拿的 QIC。失落星贴着已有己方联邦时，失落星及连通的己方建筑自动并入。AI 按该射程、联邦归属和落点计价。无 `lostPlanetRules` 的旧记录按原规则重放。
@@ -159,9 +159,9 @@ Etchelon/boardgamers viewer/uiqoo/Feuerland/BGG 等公开来源重建（约 300 
 
 ### 当前生产基线与封板边界
 
-- **基线（commit `52a7bdb`）**：4 人 LF 随机种族四池 320 桌 **125.11484 VP / 1.96406 普通联邦**（固定池 125.847 / 独立池 `230101` 124.347），单局约 30–34s；BGA 人类对照 **167.926 VP / 3.57 联邦**。
+- **基线（策略 `52a7bdb` + 零差异提速 `0a8ec74` + `shipVpBeforePass`）**：4 人 LF 随机种族四池 320 桌 **125.29141 VP / 1.95625 普通联邦**（固定池 125.95 / 独立池 `230101` 124.513 VP / 1.928 联邦）；单局 **~19–24s**；BGA 人类对照（`infos` 官方结算分）**167.926 VP / 3.72 联邦**。
 - 分族/专项后处理器（Terrans/Baltaks/Lantids/Firaks/Geodens/Gleens/Ivits、Pass 前卖余矿/防溢出/领圣器、筹资兑换等）的行为备忘统一归档在 `docs/ai-evaluation-log.md` 末尾「分族与专项行为备忘」。
-- **已证伪勿重开**：全局资源单价、固定日程/早 PI 门控、残差学习、通用资源桥、单边加 H/叶值期权项、扩大 `roundRollout` 根/深度、`pvGainDelta=true`、`creditGlutDiscount`、`oreScarcity`、`tech9ActionMult` 或强制 `tech8→tech9`、`openingPlanStructureSpread` / `openingPlanShortfallMult`、R5–R6 假想联邦远期报价。具体数值一律查实验日志。
+- **已证伪勿重开**：全局资源单价、固定日程/早 PI 门控、残差学习、通用资源桥、单边加 H/叶值期权项、扩大 `roundRollout` 根/深度、`pvGainDelta=true`（含邻域 ≥7 PV 条件边际化）、`creditGlutDiscount`、`oreScarcity`、`tech9ActionMult` 或强制 `tech8→tech9`、`openingPlanStructureSpread` / `openingPlanShortfallMult`、R5–R6 假想联邦远期报价；0 矿硬护栏、收入科技片叶值去重、Nevlas 限制投机换知、Ambas swap/PI 补丁、中盘整局 MPC（含 CRN 多轨迹）、R5 多手/跨轮凑联邦包（真实四家终分 19 包仅 1 胜）、`r5PlayoutPolicy='rollout'`、`r5MaxTurns>1`、`endgameRollout.maxCandidates>5` 或 Top-3 按落点去重、`r5PassBoosterPlayout`、三侧同源射程可达星球估价（`reachableRangeMult`）、Moweyds 放环省卫星/蹭魔/封顶补丁（`moweydsRingFix`）。具体数值一律查实验日志。
 
 ### 实验与验证约定
 
@@ -223,7 +223,7 @@ npm run typecheck && VITEST_MIN_FORKS=1 VITEST_MAX_FORKS=1 VITEST_MIN_THREADS=1 
 
 ## 待办/已知缺口
 
-- AI 长期目标：均分接近人类 **167.926 VP**、人均普通联邦 **≥ 3**（当前 125.11 / 1.96）。缺口诊断（62.3% 总电力不足 21 PV、37.7% 孤矿破碎）与四条后续研发路线见 `docs/ai-evaluation-log.md` 末尾「待研发清单」。
+- AI 长期目标：均分接近人类 **167.926 VP**、人均普通联邦 **≥ 3**（当前 125.11 / 1.96）。缺口诊断（62.3% 总电力不足 21 PV、37.7% 孤矿破碎）、78 桌真人 R4 接管账本与已闭环研发路线记录见 `docs/ai-evaluation-log.md`；局部估价项已高度耦合，新突破需整局范式升级而非继续摆动单点权重。
 - 轮初魔力收入仍按两种整批顺序结算。78 桌可核对的 1,497 次收入中有 41 次实际终态无法复现，其中 13 次需要在完整收入图标之间交错获得新豆与充能。塔克隆主动行动的脑石选择暂未覆盖轮初收入。样本与整局策略对照见实验记录。
 - LLM 决策链已实现，但需 `ANTHROPIC_API_KEY` 才启用（预筛仍走 v1 `scoreAction`）。
 - Solo Automa 未实现（项目不做单人）。

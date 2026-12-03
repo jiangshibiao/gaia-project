@@ -6,7 +6,7 @@ import {
 import { EVAL_OVERRIDES } from '../src/agents/eval.js';
 import { mergeCfg } from '../src/heuristic2/cfg.js';
 import { evalCtx } from '../src/heuristic2/context.js';
-import { chooseWithR6Rollout, playoutR6ToEnd, r6RolloutCandidates } from '../src/heuristic2/endgame-rollout.js';
+import { betterShipVpBeforePass, chooseWithR6Rollout, playoutR6ToEnd, r6RolloutCandidates } from '../src/heuristic2/endgame-rollout.js';
 import { createEvalPlugin } from '../src/heuristic2/index.js';
 
 const pass: Action = { type: 'pass', booster: null };
@@ -183,5 +183,60 @@ describe('第六轮整段真实终局推演（endgameRollout）', () => {
       const second = agent.decide({ state: s1, seat: 0, legal: enumerateActions(s1, 0) }) as Action;
       expect(second.type === 'upgrade' || second.type === 'confirm-turn').toBe(true);
     }
+  });
+
+  it('betterShipVpBeforePass 仅在 R5 Pass 前按真实终分仲裁飞船 VP 格，内部禁用 MPC 基线绝不嵌套触发', () => {
+    const state = newGame({ playerCount: 4, seed: 11, factions: ['terrans', 'xenos', 'geodens', 'itars'], lostFleet: true });
+    state.phase = 'action';
+    state.round = 5;
+    state.setupStage = null;
+    state.setupQueue = [];
+    state.currentPlayerIdx = 0;
+    state.turnHold = null;
+    state.pending = null;
+    for (const cell of Object.values(state.map)) delete cell.building;
+    const p = state.players[0]!;
+    p.resources = { ore: 0, credits: 0, knowledge: 0, qic: 2 };
+    p.power = { bowl1: 0, bowl2: 0, bowl3: 0, gaia: 0, brainstone: 'none' };
+    p.shuttles = [{ ship: 'eclipse', slot: 0 }];
+    p.exploredShips = ['eclipse'];
+    p.colonizedPlanetTypes = ['terra', 'desert', 'ice', 'oxide'];
+
+    const basePlugin = createEvalPlugin({
+      meta: { name: 'svb', version: '0', description: 'svb', author: 'test' },
+      overrides: mergeCfg(EVAL_OVERRIDES, { leaf: { endgameRollout: { enabled: false } } }),
+    });
+    const factory = (s: PlayerIndex) => basePlugin.create({ seat: s });
+    const legal = enumerateActions(state, 0);
+    const passAction = legal.find(a => a.type === 'pass')!;
+    const shipAction = legal.find(a => a.type === 'ship-action' && a.action === 'ship-vp-per-planet')!;
+    expect(shipAction).toBeDefined();
+    const before = stableStringify(state);
+
+    const vpPass = playoutR6ToEnd(state, 0, factory, [passAction]);
+    const vpShip = playoutR6ToEnd(state, 0, factory, [shipAction]);
+    const picked = betterShipVpBeforePass(state, 0, passAction, legal, factory);
+    expect(picked).toEqual(vpShip > vpPass ? shipAction : null);
+    expect(stableStringify(state)).toBe(before);
+
+    state.round = 4;
+    expect(betterShipVpBeforePass(state, 0, passAction, legal, factory)).toBeNull();
+    state.round = 6;
+    expect(betterShipVpBeforePass(state, 0, passAction, legal, factory)).toBeNull();
+    state.round = 5;
+    state.board.shipActionsUsed = ['eclipse:ship-vp-per-planet'];
+    const legalUsed = enumerateActions(state, 0);
+    expect(betterShipVpBeforePass(state, 0, passAction, legalUsed, factory)).toBeNull();
+    state.board.shipActionsUsed = [];
+
+    const make = (cfg: { enabled: boolean; shipVpBeforePass: boolean }) => createEvalPlugin({
+      meta: { name: 'guard', version: '0', description: 'guard', author: 'test' },
+      overrides: mergeCfg(EVAL_OVERRIDES, { leaf: { endgameRollout: { r5MaxTurns: 0, ...cfg } } }),
+    }).create({ seat: 0 });
+    const off = make({ enabled: false, shipVpBeforePass: false }).decide({ state, seat: 0, legal: enumerateActions(state, 0) }) as Action;
+    const baseLike = make({ enabled: false, shipVpBeforePass: true }).decide({ state, seat: 0, legal: enumerateActions(state, 0) }) as Action;
+    expect(stableStringify(baseLike)).toBe(stableStringify(off));
+    expect(evalCtx(state, 0).cfg.leaf.endgameRollout.shipVpBeforePass).toBe(false);
+    expect(evalCtx(state, 0, EVAL_OVERRIDES).cfg.leaf.endgameRollout.shipVpBeforePass).toBe(true);
   });
 });

@@ -18,6 +18,32 @@ function decideSync(agent: AgentInstance, input: DecideInput): Action {
   return result;
 }
 
+/** R5 已决定直接 Pass 且飞船 VP 计分格仍合法时，比较立即兑现与留 QIC 到 R6 的真实终分；仅严格更高才改选。 */
+export function betterShipVpBeforePass(
+  state: GameState,
+  seat: PlayerIndex,
+  selectedPass: Action,
+  legal: readonly Action[],
+  createBaseAgent: BaseAgentFactory,
+): Action | null {
+  if (state.round !== 5 || !state.config.lostFleet || state.phase !== 'action' ||
+      state.pending !== null || state.turnHold !== null || selectedPass.type !== 'pass') return null;
+  const shipVps = legal.filter(a =>
+    a.type === 'ship-action' && (a.action === 'ship-vp-per-tech' || a.action === 'ship-vp-per-planet'));
+  if (shipVps.length === 0) return null;
+  const vpPass = playoutR6ToEnd(state, seat, createBaseAgent, [selectedPass]);
+  let best: Action | null = null;
+  let bestVp = vpPass;
+  for (const candidate of shipVps) {
+    const vp = playoutR6ToEnd(state, seat, createBaseAgent, [candidate]);
+    if (vp > bestVp + 1e-6) {
+      bestVp = vp;
+      best = candidate;
+    }
+  }
+  return best;
+}
+
 /** 从当前局面真实推演到终局（先强制执行前缀序列，随后四家均走基线策略），返回 seat 的精确终分。 */
 export function playoutR6ToEnd(
   start: GameState,
