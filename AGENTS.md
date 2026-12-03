@@ -161,7 +161,7 @@ Etchelon/boardgamers viewer/uiqoo/Feuerland/BGG 等公开来源重建（约 300 
 
 - **基线（策略 `52a7bdb` + 零差异提速 `0a8ec74` + `shipVpBeforePass`）**：4 人 LF 随机种族四池 320 桌 **125.29141 VP / 1.95625 普通联邦**（固定池 125.95 / 独立池 `230101` 124.513 VP / 1.928 联邦）；单局 **~19–24s**；BGA 人类对照（`infos` 官方结算分）**167.926 VP / 3.72 联邦**。
 - 分族/专项后处理器（Terrans/Baltaks/Lantids/Firaks/Geodens/Gleens/Ivits、Pass 前卖余矿/防溢出/领圣器、筹资兑换等）的行为备忘统一归档在 `docs/ai-evaluation-log.md` 末尾「分族与专项行为备忘」。
-- **已证伪勿重开**：全局资源单价、固定日程/早 PI 门控、残差学习、通用资源桥、单边加 H/叶值期权项、扩大 `roundRollout` 根/深度、`pvGainDelta=true`（含邻域 ≥7 PV 条件边际化）、`creditGlutDiscount`、`oreScarcity`、`tech9ActionMult` 或强制 `tech8→tech9`、`openingPlanStructureSpread` / `openingPlanShortfallMult`、R5–R6 假想联邦远期报价；0 矿硬护栏、收入科技片叶值去重、Nevlas 限制投机换知、Ambas swap/PI 补丁、中盘整局 MPC（含 CRN 多轨迹）、R5 多手/跨轮凑联邦包（真实四家终分 19 包仅 1 胜）、`r5PlayoutPolicy='rollout'`、`r5MaxTurns>1`、`endgameRollout.maxCandidates>5` 或 Top-3 按落点去重、`r5PassBoosterPlayout`、三侧同源射程可达星球估价（`reachableRangeMult`）、Moweyds 放环省卫星/蹭魔/封顶补丁（`moweydsRingFix`）。具体数值一律查实验日志。
+- **已证伪勿重开**：全局资源单价、固定日程/早 PI 门控、残差学习、通用资源桥、单边加 H/叶值期权项、扩大 `roundRollout` 根/深度、`pvGainDelta=true`（含邻域 ≥7 PV 条件边际化）、`creditGlutDiscount`、`oreScarcity`、`tech9ActionMult` 或强制 `tech8→tech9`、`openingPlanStructureSpread` / `openingPlanShortfallMult`、R5–R6 假想联邦远期报价；0 矿硬护栏、收入科技片叶值去重、Nevlas 限制投机换知、Ambas swap/PI 补丁、中盘整局 MPC（含 CRN 多轨迹）、R5 多手/跨轮凑联邦包（真实四家终分 19 包仅 1 胜）、`r5PlayoutPolicy='rollout'`、`r5MaxTurns>1`、`endgameRollout.maxCandidates>5` 或 Top-3 按落点去重、`r5PassBoosterPlayout`、R5 Pass 前登船推演（`exploreBeforePass`，零门槛 −1.55 VP / 5 VP 门槛两池 +0.045 VP 噪声）、R5 中盘打断手序的叛乱号购片推演（`shipTechTilePlayout`，四池两正两负）、三侧同源射程可达星球估价（`reachableRangeMult`）、Moweyds 放环省卫星/蹭魔/封顶补丁（`moweydsRingFix`）。轮末推演仲裁仅限「立即入账保底 VP / 免费收尾」，不做付分买期权或中盘改序。具体数值一律查实验日志。
 
 ### 实验与验证约定
 
