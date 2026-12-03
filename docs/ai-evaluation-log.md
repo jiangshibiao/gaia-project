@@ -6938,3 +6938,18 @@ R1–R4 已登船主决策点（936 个座位回合），并与 78 桌真人日�
 
    - 标准片挂在哪条轨下由 `board.techTilePositions` 决定，拿片即升该轨；AI 在 R1 建 Lab/AC 时集中选 `tech8`/`tech6` 吃双重收入 NPV，连带把免费升轨灌进 `eco/sci`，而真人 R1 首选 `tech9`（充能行动）、`tech1`（1矿1Q）、`techlf2`（永久射程+1）并把 74% 升轨投入扩张三轨。
    - 下一轮优先核查 `opening-plan.ts` 在 R1–R2 对拿板/升轨组合的计划调整，以及为何 `tech8/tech6` 在 `openingPlan` 开启下仍垄断 R1 选板（注意 `tech9ActionMult`、`rangePassiveMult`、`navL1CommitMult`、`research.incomeMult` 等静态单价均已封板，不重开）。
+
+### `opening-plan` 选板口径审计、最新生产版 78 桌真人 R4 接管全量账本与 R5–R6 连续建设探针（零正向触发，已撤回）
+
+1. **`opening-plan.ts` 审计结论**：
+   - `openingActionChange` 对同一 Lab/AC 升级的全部 `(techTile, research)` 载荷给相同计划分，R1–R2 选板与免费升轨完全由基础 `scoreTechChoice` 决定；在 R1 前瞻中 `tech8`（+4钱/轮）合计约 **+44 VP**（行动分 20 + 叶值收入 12 + 叶值持有片 12），而 `techlf2`（永久射程+1）仅约 **+7.6 VP**，故 `tech8/tech6` 垄断选板。
+   - `openingPlan: false` 在轮末推进时代已两次复验为负（日志 5657 行 −1.134 VP、6114 行 −0.675 VP），保持开启。
+   - `position.ts` 中 I/II 区豆按 `powerToken=2.0`、III 区按 `spendPower=1.8` 计价是**有意设计**（花 III 区豆退回 I 区避免叶值二次扣费），而 `H` 用 `Math.max(spendPower, powerToken)` 亦一致，非 bug。
+2. **当前生产版（`050a310`，自对弈四池 125.11 VP）78 桌真人 R4 接管全量复测**（`goal-r4-vp-sources.ts`，4 分片，对照 `goal-r4-vp-sources-d3.jsonl` 与真人日志 6478 行）：
+   - R4–R6 轮中过程 VP/座：真人 **94.173** | 旧 `d3`（无 R5+R6 MPC、无 `researchCommitMult=1`）**72.862** → 当前生产 **77.314（+4.452 VP）**，**仍落后真人 −16.859 VP/座**。
+   - 分项（当前 vs 旧 `d3`）：联邦票面 **15.125**（+1.058，真人约 26，仍差约 11 VP）、轮次计分 **11.189**（+0.673）、`techAdvVp+triggerVp` **19.958**（+0.923，真人 25.28）、Pass **16.747**（+0.606）、圣器 **3.958**（+0.516）、蹭魔支出 −3.115（真人 R5/R6 支出更高）。
+   - 机理核实：`closingValue`（`endgame.ts:228–245`）在 R5 **假设当前一手做完立即 Pass**（直接加 `roundPassVp`、结 R6 收入进 `endgameValue`）；`endgameRollout` 在 R5 第 1 手用真实整局推演修正了该近视（+2.03 VP），但 `createBaseAgent`（`index.ts:317–323`）内部推演策略禁用 MPC 后仍用 `closingValue` 打 R5 后续手，导致 `r5MaxTurns>1` 时针对「R5 打一手就 Pass 的弱内部策略」优化而产生策略失配（日志 6852 行）。
+3. **已实现并撤回：`lookahead.closingDoubleBuildMult`（R5–R6 `power3/4` → 同轮连续两手建设真实三段结算）**：
+   - 严格校验第二手建设确由资源格解锁（不买资源直接建第一手后第二手本已合法则跳过），结清拿板/蹭能 pending，按 `closingValue` 比价。
+   - 探针（`230101–230104` 4 桌全部 R5–R6 `power3/4` 合法点）：真实解锁连续第二手建设共 **30 次**，但**严格优于单手建设的次数为 0**——因 `closingValue`/`endgameValue` 对不能当轮成联的 R5/R6 建设几乎不给边际分，收不回 4 魔力成本。无正向触发面，未跑 16 局跑批，代码已精确撤回至 `050a310` 零差异。
+4. **下一轮切片**：仅修改 `endgameRollout` 的**内部推演策略**（`createBaseAgent` / `playoutR6ToEnd`）在 R5 的近视口径（如 R5 推演内使用 `roundRollout`/`evaluateState` 而非 `closingValue`，生产决策层不变），再检验 `r5MaxTurns=2/3` 是否能摆脱策略失配、兑现真人 R5 多手建设成联收益。
