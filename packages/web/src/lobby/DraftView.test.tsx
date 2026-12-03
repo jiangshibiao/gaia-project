@@ -309,3 +309,22 @@ describe('<DraftView> 人机选族顺序', () => {
     expect(ws.lastSent()).toBeUndefined();
   });
 });
+
+describe('<DraftView> 多真人等待预览与 setup 信息完整展示', () => {
+  it('等待中的另一真人点击种族后移开鼠标仍保持预览，且无确认条；中栏展示计分板与助推器池', () => {
+    const preview = filterStateFor(newGame({ playerCount: 2, seed: 42, factions: ['terrans', 'lantids'], lostFleet: true }));
+    const { ws } = renderInDraft(draftFixture({ currentActor: 1, preview }));
+    expect(screen.getByTestId('draft-boosters').querySelector('[data-testid="boosters-strip"]')).not.toBeNull();
+    expect(screen.getByTestId('draft-scoring').querySelector('[data-testid="scoreboard-board"]')).not.toBeNull();
+
+    const card = screen.getByTestId('draft-faction-geodens');
+    fireEvent.mouseEnter(card);
+    fireEvent.click(card);
+    fireEvent.mouseLeave(card);
+    // 移开鼠标后仍固定显示点击的种族（族板 + 飞船面板），但等待方绝不出现确认条
+    expect(screen.getByTestId('draft-preview-name')).toHaveTextContent('晶矿星人');
+    expect(screen.getByTestId('draft-hover-ship')).toHaveAttribute('src', '/assets/factions/panels/geodens.png');
+    expect(screen.queryByTestId('draft-pick-bar')).toBeNull();
+    expect(ws.lastSent()).toBeUndefined();
+  });
+});

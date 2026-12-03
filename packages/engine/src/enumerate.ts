@@ -104,6 +104,19 @@ export function enumerateActions(state: GameState, player: PlayerIndex): Action[
     }
   }
 
+  if (state.phase === 'game-over') {
+    return [];
+  }
+
+  // 回合完成闸（须先于 setup 分支判定，与 actorOf 优先级一致）：持闸玩家仅可确认完成
+  // （行动阶段另可免费行动/烧脑；setupTurnHold 开启时 setup 阶段仅 confirm-turn）；其他玩家无行动。
+  if (state.turnHold !== null) {
+    if (player !== state.turnHold) return [];
+    return state.phase === 'setup'
+      ? [{ type: 'confirm-turn' }]
+      : [...enumerateFreeActions(state, player), { type: 'confirm-turn' }];
+  }
+
   if (state.phase === 'setup') {
     if (state.setupQueue[0] !== player) {
       return [];
@@ -111,15 +124,6 @@ export function enumerateActions(state: GameState, player: PlayerIndex): Action[
     return state.setupStage === 'boosters'
       ? enumerateChooseBooster(state, player)
       : enumeratePlaceInitialMine(state, player);
-  }
-
-  if (state.phase === 'game-over') {
-    return [];
-  }
-
-  // 回合完成闸：持闸玩家仅可免费行动/烧脑/确认完成（confirm-turn）；其他玩家无行动。
-  if (state.turnHold !== null) {
-    return player === state.turnHold ? [...enumerateFreeActions(state, player), { type: 'confirm-turn' }] : [];
   }
 
   // 行动阶段：只有当前玩家有行动（免费 + 主行动）。

@@ -11,7 +11,7 @@ import { describe, expect, it } from 'vitest';
 import type { FactionId } from '@gaia/engine';
 import { FACTIONS } from '@gaia/engine';
 import { factionBoardImage } from '../assets';
-import { BUILDING_SPRITE, factionCalibration } from './faction-calibration';
+import { BUILDING_SPRITE, factionCalibration, layoutResourceTokens } from './faction-calibration';
 import type { RelPoint } from './research-calibration';
 
 const ALL_FACTIONS = Object.keys(FACTIONS) as FactionId[];
@@ -169,5 +169,45 @@ describe('BUILDING_SPRITE 收入轨建筑尺寸', () => {
     expect(content('mine')).toBeLessThan(pitch(cal.mineSlots));
     expect(content('ts')).toBeLessThan(pitch(cal.tsSlots));
     expect(content('lab')).toBeLessThan(pitch(cal.labSlots));
+  });
+});
+
+describe('资源轨凹槽几何与同格纵向叠放', () => {
+  it('token 直径不超过格距 62%（落在圆形凹槽内，远离竖直分隔线），四套版型锚定实测值', () => {
+    expect(factionCalibration('terrans').resourceTrack).toEqual({ x0: 0.0536, dx: 0.059, y: 0.0825, cellW: 0.035 });
+    expect(factionCalibration('tinkeroids').resourceTrack).toEqual({ x0: 0.0609, dx: 0.059, y: 0.077, cellW: 0.034 });
+    expect(factionCalibration('darkanians').resourceTrack).toEqual({ x0: 0.0627, dx: 0.0592, y: 0.0815, cellW: 0.035 });
+    expect(factionCalibration('moweyds').resourceTrack).toEqual({ x0: 0.0631, dx: 0.0592, y: 0.0845, cellW: 0.035 });
+    for (const f of ALL_FACTIONS) {
+      const rt = factionCalibration(f).resourceTrack!;
+      expect(rt.cellW, `${f} token 不得贴近分隔线`).toBeLessThanOrEqual(rt.dx * 0.62);
+    }
+  });
+
+  it('同格多枚 token 横向严格同列居中、纵向对称微叠缩小，不横向压线', () => {
+    const cal = factionCalibration('terrans');
+    const rt = cal.resourceTrack!;
+    // 信用 0 + 矿 0 + 知 0 → 4 枚 token 全在第 0 格
+    const four = layoutResourceTokens(rt, cal.aspect, { credits: 0, ore: 0, knowledge: 0 });
+    expect(four.map((t) => t.x)).toEqual([rt.x0, rt.x0, rt.x0, rt.x0]);
+    const ys = four.map((t) => t.y);
+    expect(Math.min(...ys)).toBeLessThan(rt.y);
+    expect(Math.max(...ys)).toBeGreaterThan(rt.y);
+    expect((Math.min(...ys) + Math.max(...ys)) / 2).toBeCloseTo(rt.y, 8);
+    for (const t of four) expect(t.width).toBeLessThan(rt.cellW);
+
+    // 信用 4 + 矿 4 → 第 4 格 2 枚，横向仍严格等于第 4 格圆心
+    const two = layoutResourceTokens(rt, cal.aspect, { credits: 4, ore: 4, knowledge: 9 });
+    const at4 = two.filter((t) => t.x === rt.x0 + 4 * rt.dx);
+    expect(at4).toHaveLength(2);
+    expect(at4[0]!.y).toBeLessThan(rt.y);
+    expect(at4[1]!.y).toBeGreaterThan(rt.y);
+
+    // 单枚独占格：全尺寸且 y 恰为凹槽圆心
+    const single = layoutResourceTokens(rt, cal.aspect, { credits: 1, ore: 2, knowledge: 3 });
+    const ore = single.find((t) => t.key === 'o')!;
+    expect(ore.x).toBeCloseTo(rt.x0 + 2 * rt.dx, 8);
+    expect(ore.y).toBeCloseTo(rt.y, 8);
+    expect(ore.width).toBeCloseTo(rt.cellW, 8);
   });
 });

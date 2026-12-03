@@ -496,6 +496,11 @@ export interface GameConfig {
   ivitsFederationRules?: 'minimal-extensions' | 'standard' | 'legacy';
   /** 失落星按放置时的射程和 QIC 计费，并入相邻的己方联邦。 */
   lostPlanetRules?: 'standard' | 'legacy';
+  /**
+   * setup 阶段每步放置/选助推器后也置 turnHold，须 confirm-turn（或撤销）才放行下一位玩家。
+   * 玩家房间开启以防人类未确认时后续 AI 连动；缺省 false 保持旧记录重放与 AI bench 口径不变。
+   */
+  setupTurnHold?: boolean;
   playerCount: number;
   seed: number;
   /** 每座位种族（长度 = playerCount）。 */
@@ -566,7 +571,7 @@ export interface SetupPreset {
 }
 
 export interface GameState {
-  config: Required<Omit<GameConfig, 'preset' | 'turnOrder'>> & Pick<GameConfig, 'preset' | 'turnOrder'>;
+  config: Required<Omit<GameConfig, 'preset' | 'turnOrder' | 'setupTurnHold'>> & Pick<GameConfig, 'preset' | 'turnOrder' | 'setupTurnHold'>;
   rngState: number;
   round: number; // 1..6
   phase: GamePhase;

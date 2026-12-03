@@ -57,17 +57,16 @@ export interface GameServerOptions {
    */
   aiAgentFactory?: (seat: PlayerIndex, difficulty: Difficulty) => DecidingAgent;
   /**
-   * AI 行动节奏（ms）：每步 AI 行动之间的间隔，让真人玩家看得清 AI 过程。
-   * 缺省 0（测试不减速）；生产 main.ts 注入（GAIA_AI_PACE_MS，默认 600）。
+   * AI 落子后停顿（ms）：让真人看清红框高亮与播报。缺省 0（测试不减速）；生产默认 2400。
    */
   aiPaceMs?: number;
   /**
    * AI 主行动最小耗时（ms）：从广播 ai_thinking(true) 到落子至少等待该时长，
-   * 保证快速估价时真人仍有反应时间。缺省 0（测试不减速）；生产默认 1200。
+   * 保证快速估价时真人仍有反应时间。缺省 0（测试不减速）；生产默认 2400（每步合计约 5s）。
    */
   aiMinStepMs?: number;
   /**
-   * AI 被动响应（蹭能/持闸免费行动）与 setup/选族的最小耗时（ms），缺省 0；生产默认 400。
+   * AI 被动响应（蹭能/持闸确认）与 setup/选族的最小耗时（ms），缺省 0；生产默认 1200。
    */
   aiMinResponseMs?: number;
 }
@@ -322,6 +321,7 @@ export async function createGameServer(options: GameServerOptions): Promise<Game
       lostFleet: room.config.lostFleet ?? true,
       ...(room.startingVp !== null ? { startingVp: room.startingVp } : {}),
       ...(room.turnOrder !== null ? { turnOrder: room.turnOrder } : {}),
+      setupTurnHold: true,
     };
   }
 

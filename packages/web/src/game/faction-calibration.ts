@@ -92,8 +92,8 @@ const TEMPLATE = {
   // ac2 特殊行动八边形在学院槽正下方（按 terrans/gleens 板标定 ≈(0.636,0.60)）
   ac2ActionSlot: { x: 0.636, y: 0.6 },
   gaiaformerSlots: [0.806, 0.884, 0.961].map((x) => ({ x, y: 0.352 })),
-  // 资源轨（按 1753×1117 图标定：cell0 圆心 0.0502、格距 0.0600、圆心高 0.0815；token 0.049 略小于格）
-  resourceTrack: { x0: 0.0502, dx: 0.06, y: 0.0815, cellW: 0.049 },
+  // 资源轨（按 1753×1117 图圆形凹槽实测：cell0 圆心 0.0536、格距 0.0590、凹槽圆心高 0.0825；凹槽直径≈0.035，取 0.035 防压竖线）
+  resourceTrack: { x0: 0.0536, dx: 0.059, y: 0.0825, cellW: 0.035 },
 } satisfies Omit<FactionBoardCalibration, 'image'>;
 
 /** bescods：PI 与学院位置左右互换。 */
@@ -126,8 +126,8 @@ const LF_PHOTO = {
   ac1Slot: { x: 0.523, y: 0.521 },
   ac2Slot: { x: 0.632, y: 0.535 },
   gaiaformerSlots: [0.807, 0.887, 0.963].map((x) => ({ x, y: 0.355 })),
-  // 资源轨（按 2870×1851 图标定：cell0 圆心 0.0436、格距 0.0609、圆心高 0.0837；token 0.050 略小于格）
-  resourceTrack: { x0: 0.0436, dx: 0.0609, y: 0.0837, cellW: 0.05 },
+  // 资源轨（按 2870×1851 图圆形凹槽实测：cell0 圆心 0.0627、格距 0.0592、凹槽圆心高 0.0815；token 0.035 落入凹槽内）
+  resourceTrack: { x0: 0.0627, dx: 0.0592, y: 0.0815, cellW: 0.035 },
 } satisfies Omit<FactionBoardCalibration, 'image'>;
 
 const BASE_FACTIONS: readonly FactionId[] = [
@@ -159,8 +159,8 @@ function buildCalibrations(): Record<FactionId, FactionBoardCalibration> {
     image: factionBoardImage('tinkeroids'),
     ...TEMPLATE,
     aspect: LF_RENDER_ASPECT,
-    // 资源轨（按 2000×1267 官方渲染标定：cell0 圆心 0.065、格距 0.0593、圆心高 0.0695；token 0.0485）
-    resourceTrack: { x0: 0.065, dx: 0.0593, y: 0.0695, cellW: 0.0485 },
+    // 资源轨（按 2000×1267 官方渲染圆形凹槽实测：cell0 圆心 0.0609、格距 0.0590、凹槽圆心高 0.0770；token 0.034）
+    resourceTrack: { x0: 0.0609, dx: 0.059, y: 0.077, cellW: 0.034 },
     // 3 步改造星球标注格（按 2000×1267 图标定：大轮盘下三小格）
     threeStepSlots: [
       { x: 0.757, y: 0.583 },
@@ -179,6 +179,8 @@ function buildCalibrations(): Record<FactionId, FactionBoardCalibration> {
     // 矿行印刷与 darkanians 不同（按 2950×1879 图标定：槽 x 起始 0.1578、间距 0.0485；
     // TS/实验室/PI/学院行与 LF_PHOTO 一致）
     mineSlots: [0.1578, 0.2061, 0.2541, 0.3027, 0.3512, 0.3997, 0.4483, 0.4969].map((x) => ({ x, y: 0.903 })),
+    // 资源轨（按 2950×1879 图圆形凹槽实测：cell0 圆心 0.0631、格距 0.0592、凹槽圆心高 0.0845）
+    resourceTrack: { x0: 0.0631, dx: 0.0592, y: 0.0845, cellW: 0.035 },
     // 3 步改造星球标注格（按 2950×1879 图标定）
     threeStepSlots: [
       { x: 0.745, y: 0.581 },
@@ -190,6 +192,53 @@ function buildCalibrations(): Record<FactionId, FactionBoardCalibration> {
 }
 
 const CALIBRATIONS = buildCalibrations();
+
+export interface ResourceTokenPlacement {
+  key: 'c1' | 'c2' | 'o' | 'k';
+  kind: 'credit' | 'ore' | 'knowledge';
+  x: number;
+  y: number;
+  width: number;
+  label: string;
+}
+
+/**
+ * 资源轨 token 布局：横向严格对齐所在格凹槽圆心（不做水平 jitter，避免压竖直分隔线）；
+ * 同格多枚 token 时按比例缩小并在格内纵向微叠，列归属始终明确。
+ */
+export function layoutResourceTokens(
+  rt: NonNullable<FactionBoardCalibration['resourceTrack']>,
+  aspect: number,
+  res: { credits: number; ore: number; knowledge: number },
+): ResourceTokenPlacement[] {
+  const clampCell = (v: number): number => Math.min(15, Math.max(0, v));
+  const c = res.credits;
+  const raw = [
+    { key: 'c1' as const, kind: 'credit' as const, cell: clampCell(c), label: `信用 ${c}` },
+    { key: 'c2' as const, kind: 'credit' as const, cell: clampCell(c - 15), label: `信用 ${c}` },
+    { key: 'o' as const, kind: 'ore' as const, cell: clampCell(res.ore), label: `矿石 ${res.ore}` },
+    { key: 'k' as const, kind: 'knowledge' as const, cell: clampCell(res.knowledge), label: `知识 ${res.knowledge}` },
+  ];
+  const counts = new Map<number, number>();
+  for (const t of raw) counts.set(t.cell, (counts.get(t.cell) ?? 0) + 1);
+  const seen = new Map<number, number>();
+  const tokenRelH = rt.cellW * aspect;
+  return raw.map((t) => {
+    const idx = seen.get(t.cell) ?? 0;
+    seen.set(t.cell, idx + 1);
+    const count = counts.get(t.cell)!;
+    const scale = count <= 1 ? 1 : count === 2 ? 0.82 : 0.62;
+    const dy = count <= 1 ? 0 : (idx - (count - 1) / 2) * 0.46 * tokenRelH;
+    return {
+      key: t.key,
+      kind: t.kind,
+      x: rt.x0 + t.cell * rt.dx,
+      y: rt.y + dy,
+      width: rt.cellW * scale,
+      label: t.label,
+    };
+  });
+}
 
 /** 族板叠加校准（每个 FactionId 均有条目，全部有高清图）。 */
 export function factionCalibration(faction: FactionId): FactionBoardCalibration {

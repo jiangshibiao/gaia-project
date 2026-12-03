@@ -7,6 +7,7 @@ import {
   applyAction,
   BOOSTERS,
   cashOutVp,
+  enumerateActions,
   FACTIONS,
   finalResourceVp,
   RESEARCH_TRACKS,
@@ -247,5 +248,57 @@ describe('终局计分', () => {
     const before = structuredClone(nevlas);
     expect(finalResourceVp(nevlas)).toBe(15);
     expect(nevlas).toEqual(before);
+  });
+});
+
+describe('setupTurnHold（setup 阶段确认闸）', () => {
+  const setupLegal = (s: GameState): Action[] =>
+    enumerateActions(s, s.turnHold ?? s.setupQueue[0] ?? s.currentPlayerIdx);
+
+  it('开启后每步 setup 放置须 confirm-turn 才放行下一位，枚举与 actorOf 一致且可逐字节重放', () => {
+    const cfg: GameConfig = { ...CONFIG_2P, seed: 2, turnOrder: [0, 1], setupTurnHold: true };
+    let s = newGame(cfg);
+    const m0 = setupLegal(s).find((a) => a.type === 'place-initial-mine')!;
+    s = applyAction(s, m0);
+    expect(s.phase).toBe('setup');
+    expect(s.turnHold).toBe(0);
+    // 持闸玩家仅可 confirm-turn；下一位 setup 玩家枚举为空（实时由 server actorOf 拦截非持闸提交）
+    expect(setupLegal(s)).toEqual([{ type: 'confirm-turn' }]);
+    expect(enumerateActions(s, 1)).toEqual([]);
+    const m1 = applyAction(s, { type: 'confirm-turn' });
+    expect(m1.turnHold).toBeNull();
+    // 确认后下一位正常获得 setup 行动，未被 settleSetupSkips 误跳过
+    expect(m1.setupQueue[0]).toBe(1);
+    expect(setupLegal(m1).some((a) => a.type === 'place-initial-mine')).toBe(true);
+
+    // 逐步重放整个 setup：每个 setup 子步都停闸，最后一步进入第 1 轮时不残留 turnHold
+    let cur = newGame(cfg);
+    const log: Action[] = [];
+    let setupHolds = 0;
+    for (let guard = 0; guard < 30 && cur.phase === 'setup'; guard++) {
+      if (cur.turnHold !== null) {
+        setupHolds++;
+        cur = applyAction(cur, { type: 'confirm-turn' });
+        log.push({ type: 'confirm-turn' });
+      } else {
+        const a = setupLegal(cur)[0]!;
+        cur = applyAction(cur, a);
+        log.push(a);
+      }
+    }
+    expect(cur.phase).toBe('action');
+    expect(cur.turnHold).toBeNull();
+    expect(setupHolds).toBeGreaterThanOrEqual(3); // 2p 至少 3 次矿 + 2 次助推器中的 setup 内步骤
+    let replay = newGame(cfg);
+    for (const a of log) replay = applyAction(replay, a);
+    expect(replay).toEqual(cur);
+  });
+
+  it('缺省关闭：setup 放置直接推进给下一位（保持旧记录与 bench 口径）', () => {
+    let s = newGame({ ...CONFIG_2P, seed: 2, turnOrder: [0, 1] });
+    s = applyAction(s, setupLegal(s).find((a) => a.type === 'place-initial-mine')!);
+    expect(s.turnHold).toBeNull();
+    expect(s.setupQueue[0]).toBe(1);
+    expect(setupLegal(s).some((a) => a.type === 'place-initial-mine')).toBe(true);
   });
 });

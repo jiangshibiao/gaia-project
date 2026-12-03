@@ -2412,21 +2412,27 @@ select {
   margin: 0 auto 2px;
 }
 
-/* 选族宽屏容器与紧凑顶栏 */
+/* 选族宽屏容器（一页铺满不上下翻页）与紧凑顶栏 */
 .room-view.draft-room {
   max-width: 1880px;
   width: 100%;
-  padding: 10px 16px 16px;
+  height: 100vh;
+  box-sizing: border-box;
+  padding: 8px 14px 12px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
 }
 
 .draft-topbar {
+  flex: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
-  padding: 8px 14px;
-  margin-bottom: 10px;
+  padding: 6px 12px;
+  margin-bottom: 8px;
   background: var(--bg-panel);
   border: 1px solid var(--border, #2a3a5f);
   border-radius: 10px;
@@ -2451,28 +2457,32 @@ select {
   color: var(--accent-warm, #e0b92e);
 }
 
-/* 中栏：常驻大图预览（族板左 + LF 飞船面板右），不遮挡种族卡 */
+/* 中栏：上方适中尺寸双图预览（族板左 + LF 飞船面板右），下方计分板 + 助推器池 */
 .draft-col-preview {
   background: #0d1424e6;
   border: 1px solid var(--border, #2a3a5f);
   border-radius: 10px;
-  padding: 10px 12px 12px;
-  position: sticky;
-  top: 8px;
+  padding: 8px 12px 10px;
   min-width: 0;
+  height: 100%;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow: hidden;
 }
 
 .draft-preview-head {
+  flex: none;
   display: flex;
   align-items: baseline;
   gap: 10px;
   flex-wrap: wrap;
-  margin-bottom: 8px;
-  font-size: 15px;
+  font-size: 14px;
 }
 
 .draft-preview-head strong {
-  font-size: 17px;
+  font-size: 16px;
   color: #f1f5fd;
 }
 
@@ -2487,10 +2497,11 @@ select {
 }
 
 .draft-preview-body {
+  flex: none;
   display: flex;
   align-items: flex-start;
   justify-content: center;
-  gap: 12px;
+  gap: 10px;
 }
 
 .draft-preview-figure {
@@ -2500,6 +2511,7 @@ select {
 
 .draft-preview-figure.board {
   flex: 1 1 auto;
+  max-width: 380px;
 }
 
 .draft-preview-figure.ship {
@@ -2507,9 +2519,9 @@ select {
 }
 
 .draft-preview-figure figcaption {
-  font-size: 12px;
+  font-size: 11px;
   color: var(--ink-dim, #8fa3c8);
-  margin-bottom: 5px;
+  margin-bottom: 4px;
   text-align: center;
 }
 
@@ -2520,19 +2532,72 @@ select {
   border-radius: 8px;
 }
 
-/* 飞船面板原图 400×1240（宽高比 0.323）：给足纵向高度保证增强/削弱文字可读 */
+/* 飞船面板原图 400×1240（宽高比 0.323）：缩小到约 38vh，腾出空间给下方计分板/助推器与右侧大地图 */
 .draft-preview-figure.ship .draft-hover-panel {
   display: block;
-  height: min(70vh, 700px);
+  height: min(38vh, 400px);
   width: auto;
-  max-width: 250px;
+  max-width: 150px;
   object-fit: contain;
   border-radius: 8px;
   background: #070b14;
 }
 
-/* 右栏：顺位 / 计分板 / 地图预览 */
+.draft-setup-assets {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+}
+
+.draft-scoring-wrap {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  overflow: hidden;
+}
+
+.draft-scoring-wrap .scoreboard-board {
+  width: 100%;
+  height: 100%;
+  max-width: 290px;
+  max-height: 100%;
+}
+
+.draft-boosters {
+  flex: 0 0 auto;
+  display: flex;
+  justify-content: center;
+}
+
+.draft-boosters .boosters-strip {
+  align-items: center;
+  background: #0b1322;
+}
+
+.draft-boosters .boosters-row {
+  flex-wrap: wrap;
+  height: auto;
+  max-width: 248px;
+  justify-content: center;
+  gap: 4px;
+}
+
+.draft-boosters .booster-tile {
+  width: 32px;
+  height: 94px;
+}
+
+/* 右栏：顺位 + 整列大地图预览 */
 .draft-col-info {
+  height: 100%;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -2540,6 +2605,7 @@ select {
 }
 
 .draft-info-row {
+  flex: none;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -2561,19 +2627,10 @@ select {
   background: #0d142488;
 }
 
-.draft-scoring-wrap {
-  display: flex;
-  justify-content: center;
-}
-
-.draft-scoring-wrap .scoreboard-board {
-  width: 100%;
-  max-width: min(100%, 46vh);
-  overflow: visible;
-}
-
 .draft-info-map {
-  height: min(34vh, 340px);
+  flex: 1;
+  min-height: 0;
+  height: auto;
   border: 1px solid var(--border, #2a3a5f);
   border-radius: 8px;
   overflow: hidden;
@@ -2918,22 +2975,27 @@ select {
   background: #2a2313;
 }
 
-/* draft（种族选取）宽屏三栏：左种族矩阵与确认条 / 中常驻双图预览 / 右顺位计分地图 */
+/* draft（种族选取）宽屏三栏：左种族矩阵与确认条 / 中双图预览+计分+助推器 / 右顺位+整列大地图 */
 .draft-panel.draft-wide {
+  flex: 1;
+  min-height: 0;
+  height: 100%;
   max-width: none;
   margin: 0;
   padding: 0;
   display: grid;
-  grid-template-columns: minmax(300px, 350px) minmax(460px, 1fr) minmax(340px, 420px);
-  gap: 14px;
+  grid-template-columns: minmax(280px, 325px) minmax(450px, 550px) minmax(0, 1fr);
+  gap: 12px;
   align-items: start;
 }
 
 .draft-col-left {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
   min-width: 0;
+  max-height: 100%;
+  overflow-y: auto;
 }
 
 .draft-head h2 {
@@ -3092,20 +3154,24 @@ select {
 }
 
 @media (max-width: 1360px) {
+  .room-view.draft-room {
+    height: auto;
+    overflow: visible;
+  }
   .draft-panel.draft-wide {
-    grid-template-columns: minmax(280px, 330px) minmax(0, 1fr);
+    grid-template-columns: minmax(270px, 320px) minmax(0, 1fr);
+    height: auto;
+  }
+  .draft-col-preview,
+  .draft-col-info {
+    height: auto;
   }
   .draft-col-info {
     grid-column: 1 / -1;
-    display: grid;
-    grid-template-columns: minmax(280px, 380px) minmax(0, 1fr);
-    align-items: start;
-  }
-  .draft-col-info > .draft-info-row {
-    grid-column: 1 / -1;
   }
   .draft-info-map {
-    height: 42vh;
+    height: 68vh;
+    flex: none;
   }
 }
 
@@ -3114,9 +3180,8 @@ select {
   .draft-col-info {
     grid-template-columns: 1fr;
   }
-  .draft-col-preview {
-    position: static;
-    order: -1;
+  .draft-setup-assets {
+    flex-direction: column;
   }
   .draft-preview-body {
     flex-direction: column;
@@ -3124,7 +3189,7 @@ select {
   }
   .draft-preview-figure.ship .draft-hover-panel {
     height: auto;
-    max-width: 220px;
+    max-width: 200px;
   }
 }
 

@@ -14,7 +14,7 @@ import type { FilteredState } from '@gaia/protocol';
 import { describeAction, factionName } from './display';
 import type { LogEntry } from './store';
 
-export const AI_ANNOUNCE_MS = 4000;
+export const AI_ANNOUNCE_MS = 5000;
 export const HUMAN_ANNOUNCE_MS = 2400;
 export const ROUND_ANNOUNCE_MS = 2600;
 

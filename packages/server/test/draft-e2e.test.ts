@@ -319,3 +319,51 @@ describe('e2e: 玩家 + builtin:eval AI 选族顺序与行动节奏', () => {
     expect(mainChecked).toBeGreaterThan(0);
   });
 });
+
+describe('e2e: setup 阶段人类确认闸（setupTurnHold）', () => {
+  it('人类放起始矿后未点完成前 AI 不得行动；confirm-turn 后 AI 才继续', async () => {
+    const server = await harness.startServer({
+      aiAgentFactory: agentFactoryFromSpec('builtin:random'),
+      aiMinResponseMs: 10,
+      aiPaceMs: 5,
+    });
+    const c = await harness.connect(server.port);
+    const cred = await c.send(
+      {
+        type: 'create_room',
+        protocolVersion: PV,
+        nickname: 'P0',
+        // seed 2 的 2p turnOrder = [1, 0]：AI 先放矿，随后人类行动；不传 spec 走上方注入的 builtin:random 快速工厂
+        config: { playerCount: 2, seed: 2, factionMode: 'random', aiSeats: [{ difficulty: 'normal' }] },
+      },
+      'credentials',
+    );
+    const token = cred.token as string;
+    c.send({ type: 'start_game', protocolVersion: PV, token });
+
+    // 2p seed 2：AI 放第 1 矿 → 人类放第 1 矿 → 人类放第 2 矿（mines-2 序 [0,1]）→ 排到 AI
+    let checkedHolds = 0;
+    for (let seq = 0; seq < 6; seq++) {
+      const snap = await c.nextMessage('snapshot', (m) => m.seq === seq, 10_000);
+      const mine = (snap.legalActions as { type: string; hex?: string }[]).find((a) => a.type === 'place-initial-mine');
+      if (mine === undefined) continue;
+      c.send({ type: 'submit_action', protocolVersion: PV, token, action: mine });
+      const heldSnap = await c.nextMessage('snapshot', (m) => m.seq === seq + 1, 10_000);
+      expect(heldSnap.state.turnHold).toBe(0);
+      expect(heldSnap.legalActions).toEqual([{ type: 'confirm-turn' }]);
+
+      // 未点完成：等待 200ms 不得出现任何后续 action_applied（后续玩家/AI 被锁死）
+      await new Promise((r) => setTimeout(r, 200));
+      const heldSeq = heldSnap.seq as number;
+      expect(c.received.some((m) => m.type === 'action_applied' && m.seq >= heldSeq)).toBe(false);
+      checkedHolds++;
+
+      c.send({ type: 'submit_action', protocolVersion: PV, token, action: { type: 'confirm-turn' } });
+      seq = heldSeq; // for 循环 seq++ 后恰为确认后的下一个 seq（heldSeq + 1）
+    }
+    expect(checkedHolds).toBe(2);
+    // 人类两次确认后轮到排在后面的 AI：AI 自动落子推进
+    const aiActed = await c.nextMessage('action_applied', (m) => m.player === 1 && m.seq >= 6, 10_000);
+    expect(aiActed.player).toBe(1);
+  });
+});

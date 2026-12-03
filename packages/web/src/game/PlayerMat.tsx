@@ -35,6 +35,7 @@ import {
   GAIAFORMER_WIDTH,
   POWER_DOT_WIDTH,
   factionCalibration,
+  layoutResourceTokens,
 } from './faction-calibration';
 import type { BuildingSprite } from './faction-calibration';
 import type { RelPoint } from './research-calibration';
@@ -642,34 +643,17 @@ function FactionBoard({
       ) : null}
 
       {/* 资源轨实体风 token：黄钱×2（先推满 15 再推第二条）、白矿×1、蓝知×1，
-          直径略小于格；同格碰撞时按序微错开 */}
+          横向严格对齐凹槽圆心；同格多枚在格内纵向微叠缩小，不压竖直分隔线 */}
       {cal.resourceTrack !== undefined
-        ? (() => {
-            const rt = cal.resourceTrack;
-            const cellX = (i: number): number => rt.x0 + Math.min(15, Math.max(0, i)) * rt.dx;
-            const c = p.resources.credits;
-            const tokens: { key: string; kind: 'credit' | 'ore' | 'knowledge'; x: number; label: string }[] = [
-              { key: 'c1', kind: 'credit', x: cellX(Math.min(c, 15)), label: `信用 ${c}` },
-              { key: 'c2', kind: 'credit', x: cellX(Math.max(0, c - 15)), label: `信用 ${c}` },
-              { key: 'o', kind: 'ore', x: cellX(p.resources.ore), label: `矿石 ${p.resources.ore}` },
-              { key: 'k', kind: 'knowledge', x: cellX(p.resources.knowledge), label: `知识 ${p.resources.knowledge}` },
-            ];
-            const seen = new Map<number, number>();
-            return tokens.map((t) => {
-              const n = seen.get(t.x) ?? 0;
-              seen.set(t.x, n + 1);
-              const jitter = n === 0 ? 0 : n * 0.36 * rt.cellW;
-              return (
-                <span
-                  key={t.key}
-                  className={`mat-res-token ${t.kind}`}
-                  style={{ ...at({ x: t.x + jitter, y: rt.y }), width: `${(rt.cellW * 100).toFixed(2)}%` }}
-                  title={t.label}
-                  data-testid={`mat-res-${t.key}-${playerIdx}`}
-                />
-              );
-            });
-          })()
+        ? layoutResourceTokens(cal.resourceTrack, cal.aspect, p.resources).map((t) => (
+            <span
+              key={t.key}
+              className={`mat-res-token ${t.kind}`}
+              style={{ ...at({ x: t.x, y: t.y }), width: `${(t.width * 100).toFixed(2)}%` }}
+              title={t.label}
+              data-testid={`mat-res-${t.key}-${playerIdx}`}
+            />
+          ))
         : null}
 
       {/* tinkeroids/moweyds 3 步改造星球标注（setup 抽取的 3 种 3 铲星球，

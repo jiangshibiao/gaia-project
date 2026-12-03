@@ -64,8 +64,9 @@ export function settleSetupSkips(state: GameState): GameState {
   let s = state;
   // 防御性上限：阶段单调推进，正常最多跳过 2×人数 次。
   for (let i = 0; i < 32 && s.phase === 'setup'; i++) {
-    // 放置产生的充能邀约待决时不得跳过（邀约响应完毕才继续 setup）。
-    if (s.pending !== null) {
+    // 放置产生的充能邀约或 setupTurnHold 持闸待确认时不得跳过——此时非队首玩家枚举为空
+    // 是因为闸未放行，而非该玩家无 setup 行动可执行（误跳过会直接跳过整轮 setup）。
+    if (s.pending !== null || s.turnHold !== null) {
       break;
     }
     const head = s.setupQueue[0];
@@ -272,8 +273,19 @@ export function applyAction(state: GameState, action: Action, opts?: ApplyOption
 
   const next = cloneState(settled);
   const phaseBefore = next.phase;
+  const setupActor = phaseBefore === 'setup' ? (settled.setupQueue[0] ?? null) : null;
   dispatch(next, action, opts);
   const out = settleSetupSkips(next);
+  if (
+    phaseBefore === 'setup' &&
+    out.phase === 'setup' &&
+    out.pending === null &&
+    settled.config.setupTurnHold === true &&
+    (action.type === 'place-initial-mine' || action.type === 'choose-booster') &&
+    setupActor !== null
+  ) {
+    out.turnHold = setupActor;
+  }
 
   // setup 完成 → 第 1 轮收入 + 盖亚阶段。
   if (phaseBefore === 'setup' && out.phase === 'action') {

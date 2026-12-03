@@ -15,6 +15,7 @@ import type { DraftState, RoomState } from '@gaia/protocol';
 import { factionBoardImage, factionImage, factionPanelImage } from '../assets';
 import { factionName } from '../game/display';
 import { BoardSvg } from '../board/BoardSvg';
+import { BoostersStrip } from '../game/BoostersStrip';
 import { ScoreboardBoard } from '../game/ScoreboardBoard';
 import type { GameStore } from '../game/store';
 import { useGameStore } from '../game/store';
@@ -83,14 +84,17 @@ export function DraftView({ store, room, draft }: { store: GameStore; room: Room
 
   const [bidTarget, setBidTarget] = useState<FactionId | null>(null);
   const [bidText, setBidText] = useState('');
-  /** 点击后等待【确认选取】的种族（防误触直发）。 */
+  /** 点击后等待【确认选取】的种族（仅当前行动者可产生，防误触直发）。 */
   const [pendingFaction, setPendingFaction] = useState<FactionId | null>(null);
-  /** 悬停/聚焦预览的种族（等待方同样可用）。 */
+  /** 任意玩家（含其他等待真人）点击固定的预览种族——移开鼠标后仍保持显示，且无确认条。 */
+  const [pinnedFaction, setPinnedFaction] = useState<FactionId | null>(null);
+  /** 悬停/聚焦临时预览的种族（优先于 pinned）。 */
   const [hoverFaction, setHoverFaction] = useState<FactionId | null>(null);
 
   const actorKey = `${draft.currentActor ?? 'none'}:${draft.finished}`;
   useEffect(() => {
     setPendingFaction(null);
+    setPinnedFaction(null);
     setBidTarget(null);
   }, [actorKey]);
 
@@ -115,8 +119,8 @@ export function DraftView({ store, room, draft }: { store: GameStore; room: Room
   };
 
   const onFactionClick = (faction: FactionId): void => {
-    // 触屏无悬停：点击任何卡都先更新中栏预览（含等待方）
-    setHoverFaction(faction);
+    // 所有玩家（含等待的其他真人）点击都固定中栏预览；非行动者不产生待确认态
+    setPinnedFaction(faction);
     if (!isMyTurn) return;
     const holder = holderOf(faction);
     if (holder === null) {
@@ -157,7 +161,7 @@ export function DraftView({ store, room, draft }: { store: GameStore; room: Room
     (draft.currentActor !== null ? pickOf(draft.currentActor)?.faction : undefined) ??
     draft.turnOrder.map((seat) => pickOf(seat)?.faction).find((f): f is FactionId => f !== undefined) ??
     pool[0]!;
-  const shownFaction = hoverFaction ?? fallbackFaction;
+  const shownFaction = hoverFaction ?? pendingFaction ?? pinnedFaction ?? fallbackFaction;
   const shownHolder = holderOf(shownFaction);
 
   return (
@@ -345,9 +349,23 @@ export function DraftView({ store, room, draft }: { store: GameStore; room: Room
             </figure>
           ) : null}
         </div>
+        {draft.preview !== undefined ? (
+          <div className="draft-setup-assets">
+            <div className="draft-scoring-wrap" data-testid="draft-scoring">
+              <ScoreboardBoard
+                state={draft.preview}
+                nicknames={room.seats.map((info) => info?.nickname)}
+                seat={mySeat ?? 0}
+              />
+            </div>
+            <div className="draft-boosters" data-testid="draft-boosters">
+              <BoostersStrip state={draft.preview} />
+            </div>
+          </div>
+        ) : null}
       </section>
 
-      {/* 右栏：规则书 setup 信息公开（顺位 / 实图计分板 / 地图预览） */}
+      {/* 右栏：顺位 + 整列大地图预览（规则书 setup 先摆图后选族） */}
       {draft.preview !== undefined ? (
         <aside className="draft-col draft-col-info" data-testid="draft-info">
           <div className="draft-info-row" data-testid="draft-turn-order">
@@ -364,13 +382,6 @@ export function DraftView({ store, room, draft }: { store: GameStore; room: Room
                 {isAI(seat) ? ' [AI]' : ''}
               </span>
             ))}
-          </div>
-          <div className="draft-scoring-wrap" data-testid="draft-scoring">
-            <ScoreboardBoard
-              state={draft.preview}
-              nicknames={room.seats.map((info) => info?.nickname)}
-              seat={mySeat ?? 0}
-            />
           </div>
           <div className="draft-info-map" data-testid="draft-map">
             <BoardSvg state={draft.preview} />

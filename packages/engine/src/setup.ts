@@ -146,6 +146,7 @@ export function newGame(config: GameConfig): GameState {
       lostFleet,
       startingVp,
       ...(config.turnOrder !== undefined ? { turnOrder: [...config.turnOrder] } : {}),
+      ...(config.setupTurnHold !== undefined ? { setupTurnHold: config.setupTurnHold } : {}),
     },
     rngState: rng.getState(),
     round: 0, // setup 期间尚未进入第 1 轮
