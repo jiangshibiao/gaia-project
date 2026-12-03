@@ -381,12 +381,46 @@ export function RoomView({ store }: { store: GameStore }): ReactElement {
   );
   const pct = Math.round(((seated + aiPlaceholderSeats.size) / room.seats.length) * 100);
   const draft = s.draft;
+  const configSummary = (
+    <>
+      {room.config.playerCount} 人局 · {room.config.lostFleet === false ? '基础版' : 'Lost Fleet'}
+      {' · '}
+      {FACTION_MODE_LABEL[room.config.factionMode ?? 'random']}
+      {aiCount > 0 && (room.config.factionMode ?? 'random') === 'friendly'
+        ? ` · ${AI_FACTION_ORDER_LABEL[room.config.aiFactionOrder ?? 'alternating']}`
+        : ''}
+    </>
+  );
+
+  // 选族阶段使用宽屏三栏布局 + 紧凑顶栏（不占纵向高度），等待大厅仍用原单列卡片
+  if (draft !== null) {
+    return (
+      <main className="app room-view draft-room">
+        <header className="draft-topbar" data-testid="draft-topbar">
+          <div className="draft-top-meta">
+            <span className="draft-code-inline">
+              房号 <b data-testid="room-code">{room.code}</b>
+            </span>
+            <CopyCodeButton code={room.code} />
+            <span className="seed-badge" data-testid="custom-seed-badge" title="建房时填入同一种子可复现同一张地图">
+              {room.seed !== undefined ? `种子 ${room.seed}` : '种子：开局时随机'}
+            </span>
+            <span className="config-line" data-testid="config-line">{configSummary}</span>
+          </div>
+          <button className="btn-ghost" data-testid="leave-room" onClick={() => store.leaveRoom()}>
+            离开房间
+          </button>
+        </header>
+        <DraftView store={store} room={room} draft={draft} />
+      </main>
+    );
+  }
 
   return (
     <main className="app room-view">
       <header className="room-hero">
         <p className="eyebrow">集结 · 整装待发</p>
-        <h1>{draft !== null ? '种族选取' : '等待大厅'}</h1>
+        <h1>等待大厅</h1>
       </header>
 
       <section className="code-ticket">
@@ -402,27 +436,10 @@ export function RoomView({ store }: { store: GameStore }): ReactElement {
         ) : (
           <p className="seed-badge" data-testid="custom-seed-badge">种子：开局时随机</p>
         )}
-        <p className="config-line" data-testid="config-line">
-          {room.config.playerCount} 人局 · {room.config.lostFleet === false ? '基础版' : 'Lost Fleet'}
-          {' · '}
-          {FACTION_MODE_LABEL[room.config.factionMode ?? 'random']}
-          {aiCount > 0 && (room.config.factionMode ?? 'random') === 'friendly'
-            ? ` · ${AI_FACTION_ORDER_LABEL[room.config.aiFactionOrder ?? 'alternating']}`
-            : ''}
-        </p>
+        <p className="config-line" data-testid="config-line">{configSummary}</p>
       </section>
 
-      {draft !== null ? (
-        <>
-          <DraftView store={store} room={room} draft={draft} />
-          <section className="room-actions">
-            <button className="btn-ghost" data-testid="leave-room" onClick={() => store.leaveRoom()}>
-              离开房间
-            </button>
-          </section>
-        </>
-      ) : (
-        <>
+      <>
           <section className="seat-panel">
             <header className="seat-panel-head">
               <h2>玩家席位</h2>
@@ -491,8 +508,7 @@ export function RoomView({ store }: { store: GameStore }): ReactElement {
               离开房间
             </button>
           </section>
-        </>
-      )}
+      </>
     </main>
   );
 }

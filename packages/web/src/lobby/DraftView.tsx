@@ -1,13 +1,13 @@
 /**
- * draft（种族选取）阶段视图（friendly / auction）。
- * - 种族网格：factions/*.jpg 小图 + 中文名；已被持有的显示持有者座位色边框 + 昵称
- *   （auction 附当前出价）；
- * - 当前行动者高亮提示"轮到你了"；friendly 点击空闲族即锁定（自动下一位）；
- * - auction：点击空闲族出价 0 持有；点击已被持有族弹出加价输入（显示当前价，
- *   须 > 当前价且 ≤ 当前价+9）；
- * - 全员就绪后显示"开始游戏"按钮（draft_confirm；与 start_game 一致任意真人可点）。
+ * draft（种族选取）阶段宽屏三栏视图（friendly / auction）。
+ * - 左栏：18 种族矩阵 + 待确认操作条——点击空闲族仅进入「待确认」态（不误触直发），
+ *   点【确认选取】才提交 draft_pick；已被持有 / 探索板正反面冲突的族标注原因、不可选；
+ * - 中栏：常驻大图预览（族板在左、LF 飞船面板在右同屏展示增强/削弱）——**任何玩家
+ *   （含等待对手选族时）悬停/聚焦/点击任意种族卡都可预览**，不使用遮挡卡片的浮动窗；
+ * - 右栏：顺位（先手与当前行动者高亮）/ 整块实图计分板 / 地图预览；全员就绪后显示
+ *   各座位结果与【开始游戏】（draft_confirm）。
  */
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { FormEvent, ReactElement } from 'react';
 import { FACTIONS } from '@gaia/engine';
 import type { FactionId, PlayerIndex } from '@gaia/engine';
@@ -26,6 +26,27 @@ const LF_FACTION_IDS: ReadonlySet<string> = new Set<FactionId>([
   'moweyds',
   'space-giants',
 ]);
+
+/** LF 探索板正反面配对（与 server draft.ts EXPLORATION_PAIRS 同源，用于提前标注不可选原因）。 */
+const EXPLORATION_PAIRS: readonly (readonly [FactionId, FactionId])[] = [
+  ['nevlas', 'itars'],
+  ['lantids', 'terrans'],
+  ['taklons', 'ambas'],
+  ['xenos', 'gleens'],
+  ['bescods', 'firaks'],
+  ['space-giants', 'moweyds'],
+  ['baltaks', 'geodens'],
+  ['ivits', 'hadsch-hallas'],
+  ['tinkeroids', 'darkanians'],
+];
+
+function pairedFaction(faction: FactionId): FactionId | null {
+  for (const [a, b] of EXPLORATION_PAIRS) {
+    if (a === faction) return b;
+    if (b === faction) return a;
+  }
+  return null;
+}
 
 const ALL_FACTION_IDS = Object.keys(FACTIONS) as FactionId[];
 
@@ -59,39 +80,68 @@ export function DraftView({ store, room, draft }: { store: GameStore; room: Room
   const isAuction = draft.mode === 'auction';
   const lostFleet = room.config.lostFleet !== false;
   const pool = draftPool(lostFleet);
+
   const [bidTarget, setBidTarget] = useState<FactionId | null>(null);
   const [bidText, setBidText] = useState('');
-  /** 悬浮预览的种族（展示族板大图；moweyds 无高清图时回退头像小图）。 */
+  /** 点击后等待【确认选取】的种族（防误触直发）。 */
+  const [pendingFaction, setPendingFaction] = useState<FactionId | null>(null);
+  /** 悬停/聚焦预览的种族（等待方同样可用）。 */
   const [hoverFaction, setHoverFaction] = useState<FactionId | null>(null);
+
+  const actorKey = `${draft.currentActor ?? 'none'}:${draft.finished}`;
+  useEffect(() => {
+    setPendingFaction(null);
+    setBidTarget(null);
+  }, [actorKey]);
 
   /** 座位 → 持有信息（picks 的 Record 键在 JSON 里是字符串）。 */
   const pickOf = (seat: PlayerIndex) => draft.picks[seat] ?? null;
+  const heldFactions = new Set(
+    draft.turnOrder.flatMap((seat) => {
+      const f = pickOf(seat)?.faction;
+      return f === undefined ? [] : [f];
+    }),
+  );
   const holderOf = (faction: FactionId): PlayerIndex | null => {
     for (const seat of draft.turnOrder) {
       if (pickOf(seat)?.faction === faction) return seat;
     }
     return null;
   };
+  const pairBlocked = (faction: FactionId): boolean => {
+    if (isAuction) return false;
+    const pair = pairedFaction(faction);
+    return pair !== null && heldFactions.has(pair);
+  };
 
   const onFactionClick = (faction: FactionId): void => {
+    // 触屏无悬停：点击任何卡都先更新中栏预览（含等待方）
+    setHoverFaction(faction);
     if (!isMyTurn) return;
     const holder = holderOf(faction);
     if (holder === null) {
-      // 空闲族：friendly 锁定 / auction 出价 0 持有
-      store.draftPick(faction);
+      if (pairBlocked(faction)) return;
+      // 空闲族：进入待确认态，点【确认选取】才提交
+      setPendingFaction(faction);
       setBidTarget(null);
       return;
     }
-    if (!isAuction) return; // friendly 已被锁定的族不可再选
-    // auction：打开加价输入
+    if (!isAuction) return;
     setBidTarget(faction);
+    setPendingFaction(null);
     const current = pickOf(holder)?.bid ?? 0;
     setBidText(String(current + 1));
   };
 
+  const onConfirmPending = (): void => {
+    if (!isMyTurn || pendingFaction === null) return;
+    store.draftPick(pendingFaction);
+    setPendingFaction(null);
+  };
+
   const onBidSubmit = (e: FormEvent): void => {
     e.preventDefault();
-    if (bidTarget === null) return;
+    if (bidTarget === null || !isMyTurn) return;
     const bid = Number(bidText);
     if (!Number.isInteger(bid) || bid < 1) return;
     store.draftBid(bidTarget, bid);
@@ -101,72 +151,205 @@ export function DraftView({ store, room, draft }: { store: GameStore; room: Room
   const myPick = mySeat !== null ? pickOf(mySeat) : null;
   const outbid = isAuction && isMyTurn && myPick === null && draft.turnOrder.some((seat) => pickOf(seat) !== null);
 
+  const fallbackFaction =
+    pendingFaction ??
+    myPick?.faction ??
+    (draft.currentActor !== null ? pickOf(draft.currentActor)?.faction : undefined) ??
+    draft.turnOrder.map((seat) => pickOf(seat)?.faction).find((f): f is FactionId => f !== undefined) ??
+    pool[0]!;
+  const shownFaction = hoverFaction ?? fallbackFaction;
+  const shownHolder = holderOf(shownFaction);
+
   return (
-    <section className="draft-panel" data-testid="draft-view">
-      <header className="draft-head">
-        <h2>{isAuction ? '竞技选取（竞拍）' : '友好选取'}</h2>
-        {draft.finished ? (
-          <p className="draft-turn-hint" data-testid="draft-turn-hint">
-            全员就绪，等待确认开局
-          </p>
-        ) : (
-          <p className={`draft-turn-hint${isMyTurn ? ' my-turn' : ''}`} data-testid="draft-turn-hint">
-            {assigningForAI
-              ? isMyTurn
-                ? `轮到你了：请帮 ${seatNickname(room, draft.currentActor!)} 选族`
-                : `等待 ${seatNickname(room, draft.assigner ?? 0)} 帮 ${seatNickname(room, draft.currentActor!)} 选族…`
-              : isMyTurn
-                ? '轮到你了'
-                : `等待 ${seatNickname(room, draft.currentActor ?? 0)} 选族…${currentThinking ? '（思考中）' : ''}`}
-          </p>
-        )}
-        {outbid ? (
-          <p className="draft-outbid" data-testid="draft-outbid">
-            你的种族被出价挤掉了，请重新选择
-          </p>
-        ) : null}
-      </header>
+    <section className="draft-panel draft-wide" data-testid="draft-view">
+      <div className="draft-col draft-col-left">
+        <header className="draft-head">
+          <h2>{isAuction ? '竞技选取（竞拍）' : '选择种族'}</h2>
+          {draft.finished ? (
+            <p className="draft-turn-hint" data-testid="draft-turn-hint">
+              全员就绪，等待确认开局
+            </p>
+          ) : (
+            <p className={`draft-turn-hint${isMyTurn ? ' my-turn' : ''}`} data-testid="draft-turn-hint">
+              {assigningForAI
+                ? isMyTurn
+                  ? `轮到你了：请帮 ${seatNickname(room, draft.currentActor!)} 选族`
+                  : `等待 ${seatNickname(room, draft.assigner ?? 0)} 帮 ${seatNickname(room, draft.currentActor!)} 选族…`
+                : isMyTurn
+                  ? '轮到你了：点击种族后确认'
+                  : `等待 ${seatNickname(room, draft.currentActor ?? 0)} 选族…${currentThinking ? '（思考中）' : ''}`}
+            </p>
+          )}
+          {outbid ? (
+            <p className="draft-outbid" data-testid="draft-outbid">
+              你的种族被出价挤掉了，请重新选择
+            </p>
+          ) : null}
+        </header>
 
-      <ul className="draft-grid">
-        {pool.map((faction) => {
-          const holder = holderOf(faction);
-          const held = holder !== null;
-          const pick = held ? pickOf(holder) : null;
-          const clickable = isMyTurn && (!held || isAuction);
-          return (
-            <li key={faction}>
-              <button
-                type="button"
-                className={`draft-faction${held ? ' held' : ''}${clickable ? '' : ' disabled'}`}
-                style={held ? { borderColor: seatColor(holder) } : undefined}
-                data-testid={`draft-faction-${faction}`}
-                // 不用 disabled 属性（它会吞掉 hover/focus 事件）——锁定后（friendly 全员
-                // 或对手持有）鼠标悬浮/聚焦仍需能预览种族面板；点击由 onFactionClick 的
-                // clickable 逻辑拦截（friendly 已持有/非我回合天然无效）。
-                aria-disabled={!clickable}
-                onClick={() => onFactionClick(faction)}
-                onMouseEnter={() => setHoverFaction(faction)}
-                onMouseLeave={() => setHoverFaction(null)}
-                onFocus={() => setHoverFaction(faction)}
-                onBlur={() => setHoverFaction(null)}
-              >
-                <img className="draft-faction-img" src={factionImage(faction)} alt={factionName(faction)} />
-                <span className="draft-faction-name">{factionName(faction)}</span>
-                {held && pick !== null ? (
-                  <span className="draft-faction-holder" style={{ color: seatColor(holder) }} data-testid={`draft-holder-${faction}`}>
-                    {seatNickname(room, holder)}
-                    {isAuction ? ` · 出价 ${pick.bid}` : ''}
-                  </span>
-                ) : null}
+        <ul className="draft-grid">
+          {pool.map((faction) => {
+            const holder = holderOf(faction);
+            const held = holder !== null;
+            const blocked = !held && pairBlocked(faction);
+            const pending = pendingFaction === faction;
+            const clickable = isMyTurn && (!held ? !blocked : isAuction);
+            return (
+              <li key={faction}>
+                <button
+                  type="button"
+                  className={[
+                    'draft-faction',
+                    held ? 'held' : '',
+                    blocked ? 'pair-blocked' : '',
+                    pending ? 'pending' : '',
+                    shownFaction === faction ? 'previewing' : '',
+                    clickable ? '' : 'disabled',
+                  ].filter(Boolean).join(' ')}
+                  style={held ? { borderColor: seatColor(holder) } : undefined}
+                  data-testid={`draft-faction-${faction}`}
+                  // 不用 disabled 属性（它会吞掉 hover/focus 事件）——等待方、已持有、
+                  // 冲突族都能正常悬停预览；是否可选由 onFactionClick 的 clickable 拦截。
+                  aria-disabled={!clickable}
+                  onClick={() => onFactionClick(faction)}
+                  onMouseEnter={() => setHoverFaction(faction)}
+                  onMouseLeave={() => setHoverFaction(null)}
+                  onFocus={() => setHoverFaction(faction)}
+                  onBlur={() => setHoverFaction(null)}
+                >
+                  <img className="draft-faction-img" src={factionImage(faction)} alt={factionName(faction)} />
+                  <span className="draft-faction-name">{factionName(faction)}</span>
+                  {held ? (
+                    <span className="draft-faction-holder" style={{ color: seatColor(holder) }} data-testid={`draft-holder-${faction}`}>
+                      {seatNickname(room, holder)}
+                      {isAuction ? ` · 出价 ${pickOf(holder)?.bid ?? 0}` : ''}
+                    </span>
+                  ) : blocked ? (
+                    <span className="draft-faction-blocked" data-testid={`draft-blocked-${faction}`}>探索板冲突</span>
+                  ) : pending ? (
+                    <span className="draft-faction-pending">待确认</span>
+                  ) : null}
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+
+        {pendingFaction !== null && isMyTurn ? (
+          <div className="draft-pick-bar" data-testid="draft-pick-bar">
+            <span className="draft-pick-bar-text" data-testid="draft-pick-pending-text">
+              {assigningForAI ? `为 ${seatNickname(room, draft.currentActor!)} 选` : '已选择'}
+              ：<strong>{factionName(pendingFaction)}</strong>
+              {isAuction ? '（出价 0）' : ''}
+            </span>
+            <div className="draft-pick-bar-actions">
+              <button type="button" className="btn-primary" data-testid="draft-pick-confirm" onClick={onConfirmPending}>
+                确认选取
               </button>
-            </li>
-          );
-        })}
-      </ul>
+              <button type="button" className="btn-ghost" data-testid="draft-pick-cancel" onClick={() => setPendingFaction(null)}>
+                取消
+              </button>
+            </div>
+          </div>
+        ) : null}
 
-      {/* 规则书 setup 信息公开（选族期间可见）：顺位（先手洗牌）/ 回合计分 / 终局计分 / 地图 */}
+        {bidTarget !== null ? (
+          <form className="draft-bid-form" data-testid="draft-bid-form" onSubmit={onBidSubmit}>
+            {(() => {
+              const holder = holderOf(bidTarget);
+              const current = holder !== null ? (pickOf(holder)?.bid ?? 0) : 0;
+              return (
+                <>
+                  <span>
+                    对 {factionName(bidTarget)} 加价（当前价 {current}，可出 {current + 1}–{current + 9}）
+                  </span>
+                  <input
+                    data-testid="draft-bid-input"
+                    value={bidText}
+                    inputMode="numeric"
+                    onChange={(e) => setBidText(e.target.value.replace(/[^0-9]/g, ''))}
+                  />
+                  <button type="submit" className="btn-primary" data-testid="draft-bid-submit">
+                    出价
+                  </button>
+                  <button type="button" className="btn-ghost" onClick={() => setBidTarget(null)}>
+                    取消
+                  </button>
+                </>
+              );
+            })()}
+          </form>
+        ) : null}
+
+        {draft.finished && mySeat !== null ? (
+          <div className="draft-summary">
+            <ul className="draft-picks">
+              {draft.turnOrder.map((seat) => {
+                const pick = pickOf(seat);
+                return (
+                  <li key={seat} data-testid={`draft-pick-${seat}`}>
+                    <span style={{ color: seatColor(seat) }}>
+                      {seatNickname(room, seat)}
+                      {isAI(seat) ? ' [AI]' : ''}
+                    </span>
+                    {'：'}
+                    {pick !== null ? factionName(pick.faction) : '—'}
+                    {isAuction && pick !== null ? `（起始 VP ${10 - pick.bid}）` : ''}
+                  </li>
+                );
+              })}
+            </ul>
+            <button
+              type="button"
+              className="btn-primary btn-start"
+              data-testid="draft-confirm"
+              disabled={s.connection !== 'connected'}
+              onClick={() => store.draftConfirm()}
+            >
+              开始游戏
+            </button>
+          </div>
+        ) : null}
+      </div>
+
+      {/* 中栏：常驻大图预览（族板左 + LF 飞船面板右），等待方悬停同样实时更新 */}
+      <section className="draft-col draft-col-preview" data-testid="draft-hover-pop">
+        <header className="draft-preview-head">
+          <strong data-testid="draft-preview-name">{factionName(shownFaction)}</strong>
+          {shownHolder !== null ? (
+            <span className="draft-preview-owner" style={{ color: seatColor(shownHolder) }}>
+              已被 {seatNickname(room, shownHolder)} 持有
+            </span>
+          ) : pairBlocked(shownFaction) ? (
+            <span className="draft-preview-blocked">与已选种族共用探索板</span>
+          ) : null}
+        </header>
+        <div className="draft-preview-body">
+          <figure className="draft-preview-figure board">
+            <figcaption>种族版图</figcaption>
+            <img
+              className="draft-hover-board"
+              src={factionBoardImage(shownFaction) ?? factionImage(shownFaction)}
+              alt={`${factionName(shownFaction)}族板`}
+            />
+          </figure>
+          {lostFleet ? (
+            <figure className="draft-preview-figure ship">
+              <figcaption>飞船面板（增强 / 削弱）</figcaption>
+              <img
+                className="draft-hover-panel"
+                data-testid="draft-hover-ship"
+                src={factionPanelImage(shownFaction)}
+                alt={`${factionName(shownFaction)}飞船面板`}
+              />
+            </figure>
+          ) : null}
+        </div>
+      </section>
+
+      {/* 右栏：规则书 setup 信息公开（顺位 / 实图计分板 / 地图预览） */}
       {draft.preview !== undefined ? (
-        <div className="draft-info" data-testid="draft-info">
+        <aside className="draft-col draft-col-info" data-testid="draft-info">
           <div className="draft-info-row" data-testid="draft-turn-order">
             <span className="draft-info-label">顺位</span>
             {draft.turnOrder.map((seat, i) => (
@@ -182,8 +365,7 @@ export function DraftView({ store, room, draft }: { store: GameStore; room: Room
               </span>
             ))}
           </div>
-          <div className="draft-info-row" data-testid="draft-scoring">
-            {/* 整块实图计分板（与对局右栏同款）：回合计分片入槽 + 终局片 + 星球转化关系 */}
+          <div className="draft-scoring-wrap" data-testid="draft-scoring">
             <ScoreboardBoard
               state={draft.preview}
               nicknames={room.seats.map((info) => info?.nickname)}
@@ -193,87 +375,7 @@ export function DraftView({ store, room, draft }: { store: GameStore; room: Room
           <div className="draft-info-map" data-testid="draft-map">
             <BoardSvg state={draft.preview} />
           </div>
-        </div>
-      ) : null}
-
-      {/* 悬浮种族面板预览（右侧固定，pointer-events none 不挡选族操作；
-          LF 局右侧并放该族飞船板块图，便于查看增强/削弱） */}
-      {hoverFaction !== null ? (
-        <div className="draft-hover-pop" data-testid="draft-hover-pop">
-          <div className="draft-hover-imgs">
-            <img
-              className="draft-hover-board"
-              src={factionBoardImage(hoverFaction) ?? factionImage(hoverFaction)}
-              alt={`${factionName(hoverFaction)}族板`}
-            />
-            {lostFleet ? (
-              <img
-                className="draft-hover-panel"
-                src={factionPanelImage(hoverFaction)}
-                alt={`${factionName(hoverFaction)}飞船板块`}
-              />
-            ) : null}
-          </div>
-          <span>{factionName(hoverFaction)}</span>
-        </div>
-      ) : null}
-
-      {bidTarget !== null ? (
-        <form className="draft-bid-form" data-testid="draft-bid-form" onSubmit={onBidSubmit}>
-          {(() => {
-            const holder = holderOf(bidTarget);
-            const current = holder !== null ? (pickOf(holder)?.bid ?? 0) : 0;
-            return (
-              <>
-                <span>
-                  对 {factionName(bidTarget)} 加价（当前价 {current}，可出 {current + 1}–{current + 9}）
-                </span>
-                <input
-                  data-testid="draft-bid-input"
-                  value={bidText}
-                  inputMode="numeric"
-                  onChange={(e) => setBidText(e.target.value.replace(/[^0-9]/g, ''))}
-                />
-                <button type="submit" className="btn-primary" data-testid="draft-bid-submit">
-                  出价
-                </button>
-                <button type="button" className="btn-ghost" onClick={() => setBidTarget(null)}>
-                  取消
-                </button>
-              </>
-            );
-          })()}
-        </form>
-      ) : null}
-
-      {draft.finished && mySeat !== null ? (
-        <div className="draft-summary">
-          <ul className="draft-picks">
-            {draft.turnOrder.map((seat) => {
-              const pick = pickOf(seat);
-              return (
-                <li key={seat} data-testid={`draft-pick-${seat}`}>
-                  <span style={{ color: seatColor(seat) }}>
-                    {seatNickname(room, seat)}
-                    {isAI(seat) ? ' [AI]' : ''}
-                  </span>
-                  {'：'}
-                  {pick !== null ? factionName(pick.faction) : '—'}
-                  {isAuction && pick !== null ? `（起始 VP ${10 - pick.bid}）` : ''}
-                </li>
-              );
-            })}
-          </ul>
-          <button
-            type="button"
-            className="btn-primary btn-start"
-            data-testid="draft-confirm"
-            disabled={s.connection !== 'connected'}
-            onClick={() => store.draftConfirm()}
-          >
-            开始游戏
-          </button>
-        </div>
+        </aside>
       ) : null}
     </section>
   );

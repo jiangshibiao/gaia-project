@@ -89,15 +89,16 @@ describe('<DraftView>', () => {
     expect(screen.getByTestId('draft-map').querySelector('svg')).not.toBeNull();
   });
 
-  it('friendly：点空闲族发 draft_pick；被锁定族禁用并显示持有者', () => {
+  it('friendly：点空闲族进入待确认，点【确认选取】才发 draft_pick；被锁定族禁用并显示持有者', () => {
     const { ws } = renderInDraft(
       draftFixture({ picks: { 0: { faction: 'terrans', bid: 0 }, 1: null }, currentActor: 0 }),
     );
-    // terrans 已被座位 0 持有：显示持有者昵称，且（friendly）不可再点
-    // （aria-disabled 禁用态——不用 disabled 属性以保留悬浮预览）
     expect(screen.getByTestId('draft-holder-terrans')).toHaveTextContent('甲');
     expect(screen.getByTestId('draft-faction-terrans')).toHaveAttribute('aria-disabled', 'true');
     fireEvent.click(screen.getByTestId('draft-faction-xenos'));
+    expect(ws.lastSent()).toBeUndefined();
+    expect(screen.getByTestId('draft-pick-pending-text')).toHaveTextContent('异空族');
+    fireEvent.click(screen.getByTestId('draft-pick-confirm'));
     expect(ws.lastSent()).toEqual({
       type: 'draft_pick',
       protocolVersion: PROTOCOL_VERSION,
@@ -106,10 +107,41 @@ describe('<DraftView>', () => {
     });
   });
 
-  it('非本人回合：所有族格禁用，提示等待对方', () => {
-    renderInDraft(draftFixture({ currentActor: 1 }));
+  it('防误触：点击后可改选或取消，均不直接提交；探索板冲突族提前标注不可选', () => {
+    const { ws } = renderInDraft(
+      draftFixture({ picks: { 0: null, 1: { faction: 'terrans', bid: 0 } }, currentActor: 0 }),
+    );
+    // terrans 与 lantids 共用探索板正反面
+    expect(screen.getByTestId('draft-blocked-lantids')).toHaveTextContent('探索板冲突');
+    fireEvent.click(screen.getByTestId('draft-faction-lantids'));
+    expect(screen.queryByTestId('draft-pick-bar')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('draft-faction-xenos'));
+    expect(screen.getByTestId('draft-pick-pending-text')).toHaveTextContent('异空族');
+    fireEvent.click(screen.getByTestId('draft-faction-itars'));
+    expect(screen.getByTestId('draft-pick-pending-text')).toHaveTextContent('伊塔星人');
+    fireEvent.click(screen.getByTestId('draft-pick-cancel'));
+    expect(screen.queryByTestId('draft-pick-bar')).toBeNull();
+    expect(ws.lastSent()).toBeUndefined();
+  });
+
+  it('非本人回合：所有族格禁选、提示等待对方，但悬停任意种族均可预览族板 + LF 飞船面板', () => {
+    const { ws } = renderInDraft(draftFixture({ currentActor: 1 }));
     expect(screen.getByTestId('draft-turn-hint')).toHaveTextContent('等待 乙 选族');
     expect(screen.getByTestId('draft-faction-xenos')).toHaveAttribute('aria-disabled', 'true');
+
+    fireEvent.mouseEnter(screen.getByTestId('draft-faction-geodens'));
+    expect(screen.getByTestId('draft-preview-name')).toHaveTextContent('晶矿星人');
+    expect(screen.getByTestId('draft-hover-ship')).toHaveAttribute('src', '/assets/factions/panels/geodens.png');
+    fireEvent.mouseLeave(screen.getByTestId('draft-faction-geodens'));
+    fireEvent.mouseEnter(screen.getByTestId('draft-faction-baltaks'));
+    expect(screen.getByTestId('draft-preview-name')).toHaveTextContent('炽炎族');
+    expect(screen.getByTestId('draft-hover-ship')).toHaveAttribute('src', '/assets/factions/panels/baltaks.png');
+
+    // 等待方点击只更新预览，不出现确认条、不发消息
+    fireEvent.click(screen.getByTestId('draft-faction-baltaks'));
+    expect(screen.queryByTestId('draft-pick-bar')).toBeNull();
+    expect(ws.lastSent()).toBeUndefined();
   });
 
   it('auction：点已被持有族弹出加价输入（显示当前价），提交发 draft_bid', () => {
@@ -150,6 +182,8 @@ describe('<DraftView>', () => {
     );
     expect(screen.getByTestId('draft-outbid')).toHaveTextContent('你的种族被出价挤掉了');
     fireEvent.click(screen.getByTestId('draft-faction-xenos'));
+    expect(ws.lastSent()).toBeUndefined();
+    fireEvent.click(screen.getByTestId('draft-pick-confirm'));
     expect(ws.lastSent()).toEqual({
       type: 'draft_pick',
       protocolVersion: PROTOCOL_VERSION,
@@ -223,6 +257,8 @@ describe('<DraftView> 人机选族顺序', () => {
     expect(screen.getByTestId('draft-order-1')).toHaveTextContent('[AI]');
     expect(screen.getByTestId('draft-faction-terrans')).toHaveAttribute('aria-disabled', 'true');
     fireEvent.click(screen.getByTestId('draft-faction-xenos'));
+    expect(screen.getByTestId('draft-pick-pending-text')).toHaveTextContent('为 AI-1 · 估价 选：异空族');
+    fireEvent.click(screen.getByTestId('draft-pick-confirm'));
     expect(ws.lastSent()).toEqual({ type: 'draft_pick', protocolVersion: PROTOCOL_VERSION, token: 'tok-me', faction: 'xenos' });
   });
 
