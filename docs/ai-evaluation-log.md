@@ -6914,3 +6914,27 @@ R1–R4 已登船主决策点（936 个座位回合），并与 78 桌真人日�
    - 不是单次升级归零，而是**前中期把魔力与知识过度灌入 `sci`/`eco`/`nav` L3–L4**（如 Nevlas R1 连换 6 次 `nevlas-pw-k` 冲 `sci` L4，前两轮仅建 1 矿），同时把 TS 继续升成 Lab 消耗掉，导致 R4 前版图矿与 TS 双缺、组联邦被迫付 3–7 颗卫星。
    - 后续改进需对齐单步前瞻与轮首 `H` 的口径，让「铺矿 + 保留 TS 形成多簇可连通电力」相对「纯爬收入轨」更有竞争力，而非用硬禁手拦升级。
 - 默认配置 8 局 smoke 逐指标零差异；实验代码与手术测试已精确撤回，工作区恢复 `0529deb`。
+
+### 收入科技片叶值去重负实验（`incomeTechTileMult=0`，16 桌 −1.109 VP）与 R1–R3 人机行动结构复核
+
+1. **已证伪并撤回：`leaf.incomeTechTileMult=0`**：
+   - **假设**：`totalIncome`（`values.ts:196`）已含标准收入科技片，而 `evaluateState`（`position.ts:407`）又按 `techTileMult=0.5` 计持有分，使收入科技片在单步前瞻合计 `1.0 + 1.2×(0.5+0.5) = 2.2×NPV`，高于建筑/轨道收入的 `1.6×NPV`；仅对 `kind==='income'` 标准片去掉叶值持有分（不动 `once`/`special`/`passive`/`trigger`），与 `H` 剔除收入片持有分的口径对齐。
+   - **结果**（`run-shards.ts --processes 4`，`230101–230116` 16 桌）：**−1.109 VP**（125.000 vs 126.109）、普通联邦 −0.0625、R3 科技片 **−0.109**、登船 −0.125、科研 −0.203。
+   - **结论**：收入科技片的富叶值重叠实际在驱动科技片获取；强行去重会进一步扩大本就落后的科技片缺口，与日志 2435 行 `techTileMult=0` 负结论一致。默认 `null` 4 桌 smoke 逐指标零差异，全部改动已精确撤回。
+2. **飞船行动与登船时点审计复核**（`goal-ship-action-audit.ts`，16 桌；对照 78 桌真人）：
+   - 前两轮累计登船：真人 **1.89 艘/座**（R1 1.36 + R2 0.53），AI 仅 **1.16 艘/座**（R1 0.90 + R2 0.27）；整局真人 **2.70 艘/座** vs AI **1.68 艘/座**。
+   - `ship-upgrade-ts-lab` / `ship-tech-tile` 在 R1–R4 合法时选用率极高（>80%）；`ship-upgrade-mine-ts` 合法时常被普通 `upgrade mine→ts` 或建设替代。抽样 `230101 R2 Space-Giants`（step 79）证实：船格升 TS 单步前瞻 **184.31 > 普通升级 181.69**，但花 3pw 后剩余 `bowl3=1`，即使烧光 II 区也凑不够 4pw 用 `power3`，故 `roundRollout` 改选花 2o3c 保 4pw **属正确决策**，非估价 bug。
+   - 历史封板边界已复核：`shipMult=1.0`、`shipSpecificMult`、`valuePerRoundLeft`、`earlyShipBonus`、`setup.futureMineMult`（全图与两格局部版）、`setupPairFollowUp`、`regionCluster`、`vpCostRate`（R1–R4 蹭魔接受率已达 96%–100%）均不再重开。
+3. **R1–R3 人机主行动与科研轨/拿板分布复核**（AI 80 桌 320 座 vs 真人 78 桌 312 座，与日志 6339–6346 行一致）：
+
+   | 指标（次/座） | 真人 R1 / R2 / R3 | AI R1 / R2 / R3 |
+   | --- | --- | --- |
+   | 建矿 `build-mine` | **2.186 / 1.853 / 2.192**（合计 6.23） | **0.925 / 0.344 / 0.588**（合计 1.86） |
+   | 科研总级数 | 2.603 / 1.788 / 2.420 | 1.781 / 1.319 / 1.759 |
+   | R1 扩张三轨 `nav+gaia+terra` | **1.920（73.8%）** | **0.466（26.2%）** |
+   | R1 收入双轨 `eco+sci` | 0.509（19.6%） | **1.297（72.8%）** |
+   | R1 拿 `tech8`+`tech6`（收入片） | 0.202 + 0.112 = **0.314** | 0.419 + 0.259 = **0.678** |
+   | R1 拿 `tech9` / `tech1` / `techlf2` | **0.359 / 0.237 / 0.109** | **0.003 / 0.013 / 0.000** |
+
+   - 标准片挂在哪条轨下由 `board.techTilePositions` 决定，拿片即升该轨；AI 在 R1 建 Lab/AC 时集中选 `tech8`/`tech6` 吃双重收入 NPV，连带把免费升轨灌进 `eco/sci`，而真人 R1 首选 `tech9`（充能行动）、`tech1`（1矿1Q）、`techlf2`（永久射程+1）并把 74% 升轨投入扩张三轨。
+   - 下一轮优先核查 `opening-plan.ts` 在 R1–R2 对拿板/升轨组合的计划调整，以及为何 `tech8/tech6` 在 `openingPlan` 开启下仍垄断 R1 选板（注意 `tech9ActionMult`、`rangePassiveMult`、`navL1CommitMult`、`research.incomeMult` 等静态单价均已封板，不重开）。
