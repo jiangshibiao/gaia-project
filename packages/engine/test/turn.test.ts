@@ -9,11 +9,13 @@ import {
   cashOutVp,
   enumerateActions,
   FACTIONS,
+  FINAL_RANK_VP,
   FINAL_SCORING,
   finalCount,
   finalCounts,
   finalResourceVp,
   RESEARCH_TRACKS,
+  roundPassVp,
   type Action,
   type FinalCondition,
   type GameConfig,
@@ -351,5 +353,105 @@ describe('finalCounts 单次扫图批量终局计数', () => {
     state.map[h2!]!.building = { type: 'mine', player: 0 };
     delete state.map[h3!]!.additionalMine;
     assertAllMatch();
+  });
+
+  it('cashOutVp 与原全量排名公式逐值一致（全部终局条件、2 人中立位、并列、零计数与原地换板）', () => {
+    const referenceCashOut = (state: GameState, seat: number): number => {
+      const p = state.players[seat]!;
+      if (state.phase === 'game-over') return p.vp;
+      const pass = state.passedPlayers.includes(seat) ? 0 : roundPassVp(state, seat as 0);
+      let ranking = 0;
+      for (const tile of state.board.finalScoring) {
+        const def = FINAL_SCORING[tile];
+        const counts = state.players.map((_, i) => finalCount(state, i as 0, def.condition));
+        const field = state.config.playerCount <= 2 && def.neutralValue !== null ? [...counts, def.neutralValue] : counts;
+        const mine = counts[seat]!;
+        if (mine === 0) continue;
+        const better = field.filter(n => n > mine).length;
+        const ties = field.filter(n => n === mine).length;
+        const total = FINAL_RANK_VP.slice(better, better + ties).reduce((s, n) => s + n, 0);
+        ranking += Math.floor(total / ties);
+      }
+      const research = Object.values(p.research).reduce((s, l) => s + 4 * Math.max(0, l - 2), 0);
+      return p.vp + pass + ranking + research + finalResourceVp(p);
+    };
+    const tileIds = Object.keys(FINAL_SCORING) as GameState['board']['finalScoring'][number][];
+    for (const cfg of [CONFIG_2P, CONFIG_4P]) {
+      const state = newGame(cfg);
+      state.phase = 'action';
+      state.round = 6;
+      state.setupStage = null;
+      state.setupQueue = [];
+      const keys = (Object.keys(state.map) as HexKey[]).filter(k => state.map[k]!.sector !== 'interspace' && state.map[k]!.ship === undefined);
+      keys.slice(0, 4).forEach((k, i) => {
+        state.map[k]!.building = { type: 'mine', player: (i % state.players.length) as 0 };
+        state.map[k]!.federations = [i % state.players.length];
+      });
+      state.players[0]!.booster = 'booster9';
+      state.players[0]!.research.sci = 4;
+      for (let i = 0; i < tileIds.length; i++) {
+        state.board.finalScoring = [tileIds[i]!, tileIds[(i + 3) % tileIds.length]!];
+        for (let seat = 0; seat < state.players.length; seat++) {
+          expect(cashOutVp(state, seat as 0)).toBe(referenceCashOut(state, seat));
+        }
+      }
+      // 同一 finalScoring 数组原地替换元素，不得命中陈旧条件缓存
+      const structureTile = tileIds.find(id => FINAL_SCORING[id].condition === 'structure')!;
+      const typeTile = tileIds.find(id => FINAL_SCORING[id].condition === 'planet-type')!;
+      const p0 = keys[0]!, p1 = keys[1]!;
+      state.map[p0]!.planet = 'terra';
+      state.map[p0]!.building = { type: 'mine', player: 0 };
+      state.map[p1]!.planet = 'oxide';
+      state.map[p1]!.building = { type: 'mine', player: 0 };
+      state.players[0]!.colonizedPlanetTypes = ['terra', 'oxide'];
+      const tiles = state.board.finalScoring;
+      tiles[0] = structureTile;
+      const before = state.players.map((_, s) => cashOutVp(state, s as 0));
+      tiles[0] = typeTile;
+      for (let seat = 0; seat < state.players.length; seat++) {
+        expect(cashOutVp(state, seat as 0)).toBe(referenceCashOut(state, seat));
+      }
+      expect(before).not.toEqual(state.players.map((_, s) => cashOutVp(state, s as 0)));
+    }
+  });
+
+  it('finalResourceVp 纯算术与逐次 burnPower 结算全分支一致（脑石位置、Nevlas PI、Itars 与库存上限）', () => {
+    const state = newGame(CONFIG_4P);
+    const reference = (src: GameState['players'][number]): number => {
+      const after = structuredClone(src);
+      const burnable = Math.floor((after.power.bowl2 + (after.power.brainstone === 'bowl2' ? 1 : 0)) / 2);
+      for (let i = 0; i < burnable; i++) {
+        const pw = after.power;
+        if (pw.brainstone === 'bowl2' && pw.bowl2 >= 1) {
+          pw.bowl2 -= 1; pw.brainstone = 'bowl3';
+        } else {
+          pw.bowl2 -= 2; pw.bowl3 += 1;
+        }
+        if (after.faction === 'itars') pw.gaia += 1; else after.powerStats.discarded += 1;
+      }
+      const nevlasPi = after.faction === 'nevlas' && after.buildings.pi === 0;
+      const spend = after.power.bowl3 * (nevlasPi ? 2 : 1) + (after.power.brainstone === 'bowl3' ? 3 : 0);
+      const credits = Math.min(30, after.resources.credits + spend);
+      const ore = Math.min(15, after.resources.ore + after.resources.qic);
+      return Math.floor((ore + credits + after.resources.knowledge) / 3);
+    };
+    for (const faction of ['taklons', 'nevlas', 'itars'] as const) {
+      for (const piLeft of [0, 1]) {
+        for (const brainstone of ['none', 'bowl1', 'bowl2', 'bowl3', 'gaia'] as const) {
+          for (let b2 = 0; b2 <= 7; b2++) {
+            for (const [credits, ore, qic] of [[0, 0, 0], [13, 7, 5], [29, 14, 3]] as const) {
+              const p = structuredClone(state.players[0]!);
+              p.faction = faction;
+              p.buildings.pi = piLeft;
+              p.power = { bowl1: 1, bowl2: b2, bowl3: 2, gaia: 1, brainstone };
+              p.resources = { credits, ore, knowledge: 4, qic };
+              const snapshot = structuredClone(p);
+              expect(finalResourceVp(p), `${faction} pi=${piLeft} bs=${brainstone} b2=${b2} c=${credits}`).toBe(reference(p));
+              expect(p).toEqual(snapshot);
+            }
+          }
+        }
+      }
+    }
   });
 });

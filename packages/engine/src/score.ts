@@ -16,14 +16,25 @@ import { ADV_TECH_TILES } from './data/techs.js';
 import { addVp, burnPower, MAX_CREDITS, MAX_ORE, spendablePower } from './state.js';
 import type { CountUnit } from './data/rewards.js';
 
-/** 自动烧脑、III 区换钱与 QIC 换矿后的资源 VP；不修改输入玩家。 */
+/** 自动烧脑、III 区换钱与 QIC 换矿后的资源 VP；纯算术计算，不克隆也不修改输入玩家。 */
 export function finalResourceVp(p: PlayerState): number {
-  const after = { ...p, resources: { ...p.resources }, power: { ...p.power }, powerStats: { ...p.powerStats } };
-  const burnable = Math.floor((after.power.bowl2 + (after.power.brainstone === 'bowl2' ? 1 : 0)) / 2);
-  for (let i = 0; i < burnable; i++) burnPower(after);
-  const credits = Math.min(MAX_CREDITS, after.resources.credits + spendablePower(after));
-  const ore = Math.min(MAX_ORE, after.resources.ore + after.resources.qic);
-  return Math.floor((ore + credits + after.resources.knowledge) / 3);
+  const pw = p.power;
+  const burnable = Math.floor((pw.bowl2 + (pw.brainstone === 'bowl2' ? 1 : 0)) / 2);
+  let bowl3 = pw.bowl3;
+  let brainstoneIn3 = pw.brainstone === 'bowl3';
+  if (burnable > 0) {
+    if (pw.brainstone === 'bowl2' && pw.bowl2 >= 1) {
+      brainstoneIn3 = true;
+      bowl3 += burnable - 1;
+    } else {
+      bowl3 += burnable;
+    }
+  }
+  const nevlasPi = p.faction === 'nevlas' && p.buildings.pi === 0;
+  const spend = bowl3 * (nevlasPi ? 2 : 1) + (brainstoneIn3 ? 3 : 0);
+  const credits = Math.min(MAX_CREDITS, p.resources.credits + spend);
+  const ore = Math.min(MAX_ORE, p.resources.ore + p.resources.qic);
+  return Math.floor((ore + credits + p.resources.knowledge) / 3);
 }
 
 function buildingsOfType(state: GameState, idx: PlayerIndex, type: NonNullable<HexState['building']>['type']): number {
@@ -357,6 +368,41 @@ function finalTileAwardsFromCounts(
   });
 }
 
+const FINAL_CONDITIONS_CACHE = new WeakMap<GameState['board']['finalScoring'], FinalCondition[]>();
+
+function finalConditionsOf(tiles: GameState['board']['finalScoring']): FinalCondition[] {
+  const cached = FINAL_CONDITIONS_CACHE.get(tiles);
+  if (cached !== undefined && cached.length === tiles.length &&
+      cached.every((c, i) => c === FINAL_SCORING[tiles[i]!].condition)) return cached;
+  const conditions = tiles.map(t => FINAL_SCORING[t].condition);
+  FINAL_CONDITIONS_CACHE.set(tiles, conditions);
+  return conditions;
+}
+
+/** 与 finalTileAwardsFromCounts(...)[seat] 逐值一致的单座位零分配排名计分。 */
+function finalTileSeatAward(
+  state: GameState, tile: GameState['board']['finalScoring'][number], allCounts: number[][], t: number, seat: PlayerIndex,
+): number {
+  const mine = allCounts[seat]![t]!;
+  if (mine === 0) return 0;
+  const def = FINAL_SCORING[tile];
+  const neutral = state.config.playerCount <= 2 ? def.neutralValue : null;
+  let better = 0;
+  let ties = 0;
+  for (let i = 0; i < allCounts.length; i++) {
+    const c = allCounts[i]![t]!;
+    if (c > mine) better++;
+    else if (c === mine) ties++;
+  }
+  if (neutral !== null) {
+    if (neutral > mine) better++;
+    else if (neutral === mine) ties++;
+  }
+  let total = 0;
+  for (let r = better; r < better + ties; r++) total += FINAL_RANK_VP[r] ?? 0;
+  return Math.floor(total / ties);
+}
+
 function finalResearchVp(player: PlayerState): number {
   return Object.values(player.research).reduce((sum, level) => sum + 4 * Math.max(0, level - 2), 0);
 }
@@ -367,10 +413,10 @@ export function cashOutVp(state: GameState, seat: PlayerIndex): number {
   if (state.phase === 'game-over') return p.vp;
   const pass = state.passedPlayers.includes(seat) ? 0 : roundPassVp(state, seat);
   const tiles = state.board.finalScoring;
-  const allCounts = finalCounts(state, tiles.map(t => FINAL_SCORING[t].condition));
+  const allCounts = finalCounts(state, finalConditionsOf(tiles));
   let ranking = 0;
   for (let t = 0; t < tiles.length; t++) {
-    ranking += finalTileAwardsFromCounts(state, tiles[t]!, allCounts.map(row => row[t]!))[seat]!;
+    ranking += finalTileSeatAward(state, tiles[t]!, allCounts, t, seat);
   }
   return p.vp + pass + ranking + finalResearchVp(p) + finalResourceVp(p);
 }

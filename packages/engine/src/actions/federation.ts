@@ -885,8 +885,7 @@ function federationTopologyKey(state: GameState, idx: PlayerIndex): string {
   return key;
 }
 
-/** GameState 在引擎接口内不可变；缓存只共享计算结果，返回数组由调用方独立持有。 */
-export function enumerateFederationShapes(state: GameState, idx: PlayerIndex): FederationShape[] {
+function federationShapesCached(state: GameState, idx: PlayerIndex): readonly FederationShape[] {
   let bySeat = FEDERATION_SHAPES_CACHE.get(state);
   if (bySeat === undefined) {
     bySeat = new Map();
@@ -909,7 +908,12 @@ export function enumerateFederationShapes(state: GameState, idx: PlayerIndex): F
     }
     bySeat.set(idx, cached);
   }
-  return cached.map((shape) => ({ planets: [...shape.planets], satellites: [...shape.satellites] }));
+  return cached;
+}
+
+/** GameState 在引擎接口内不可变；缓存只共享计算结果，返回数组由调用方独立持有。 */
+export function enumerateFederationShapes(state: GameState, idx: PlayerIndex): FederationShape[] {
+  return federationShapesCached(state, idx).map((shape) => ({ planets: [...shape.planets], satellites: [...shape.satellites] }));
 }
 
 function satelliteSupply(state: GameState, idx: PlayerIndex): number {
@@ -940,7 +944,7 @@ function cheapestFederation(
   let satellites = distances.get(key);
   if (satellites === undefined) {
     satellites = Infinity;
-    for (const shape of enumerateFederationShapes(state, idx)) {
+    for (const shape of federationShapesCached(state, idx)) {
       satellites = Math.min(satellites, shape.satellites.length);
     }
     distances.set(key, satellites);

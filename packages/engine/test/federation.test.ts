@@ -760,4 +760,27 @@ describe('联邦子集合并枚举（3+ 分量）', () => {
       expect(f.satellites).toEqual([]);
     }
   });
+
+  it('createFederationQuote 同局面多预算重复查询一致且返回值隔离，跨克隆仍共享拓扑', () => {
+    const state = rig((s) => {
+      clearBuildings(s);
+      const [a, b] = findChain(s, 2);
+      put(s, a!, 'pi');
+      put(s, b!, 'ts');
+      const c = mapNeighbors(s.map, b!).find((k) => k !== a && s.map[k]!.planet !== 'empty')!;
+      put(s, c, 'ts');
+      s.players[0]!.power = { bowl1: 1, bowl2: 0, bowl3: 0, gaia: 0, brainstone: 'none' };
+    });
+    const quote = createFederationQuote();
+    const full = quote(state, 0, Infinity);
+    expect(full).not.toBeNull();
+    const sats = full!.satellites;
+    expect(quote(state, 0)).toEqual(full);
+    expect(quote(state, 0, sats)).toEqual(full);
+    if (sats > 0) expect(quote(state, 0, sats - 1)).toBeNull();
+    full!.tokens.length = 0;
+    expect(quote(state, 0, Infinity)!.tokens.length).toBeGreaterThan(0);
+    const clone = structuredClone(state);
+    expect(quote(clone, 0, Infinity)).toEqual(quote(state, 0, Infinity));
+  });
 });

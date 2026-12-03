@@ -73,12 +73,23 @@ export function createEvalPlugin(opts: EvalPluginOptions): AgentPlugin {
     create(): AgentInstance {
       let lastReason = `${opts.meta.name} ready`;
       let payment: { expected: string; remaining: Action[]; seat: number } | undefined;
+      // 支付计划的中间步仅为 free-conversion / burn，状态影响严格局限于行动玩家本人。
+      function paymentFingerprint(state: GameState, seat: PlayerIndex): string {
+        return stableStringify({
+          phase: state.phase,
+          round: state.round,
+          pending: state.pending,
+          turnHold: state.turnHold,
+          currentPlayerIdx: state.currentPlayerIdx,
+          me: state.players[seat],
+        });
+      }
       function continuePayment(state: GameState, seat: number, legal: Action[], steps: Action[]): Action | undefined {
         const key = stableStringify(steps[0]);
         const action = legal.find(a => stableStringify(a) === key);
         if (action !== undefined && steps.length > 1) {
           const next = applyAction(state, action, { assumeLegal: true });
-          payment = { expected: stableStringify(next), remaining: steps.slice(1), seat };
+          payment = { expected: paymentFingerprint(next, seat as PlayerIndex), remaining: steps.slice(1), seat };
         }
         return action;
       }
@@ -140,7 +151,7 @@ export function createEvalPlugin(opts: EvalPluginOptions): AgentPlugin {
           if (payment !== undefined) {
             const saved = payment;
             payment = undefined;
-            if (saved.seat === seat && stableStringify(state) === saved.expected) {
+            if (saved.seat === seat && paymentFingerprint(state, seat) === saved.expected) {
               const next = continuePayment(state, seat, legal, saved.remaining);
               if (next !== undefined) {
                 lastReason = `${opts.meta.name}: 支付后执行 ${next.type}`;
