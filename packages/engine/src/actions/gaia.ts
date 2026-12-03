@@ -5,12 +5,13 @@
  * - 需 ≥1 可用 gaiaformer + 可达空 transdim hex（射程规则同建矿，可 qic 补程
  *   1q=+2 格；booster5 等临时射程经 opts.tempRange 传入）；
  * - 按 gaia 轨当前级把 6/6/4/3/3 power 从任意区（I/II/III 混合，taklons
- *   brainstone 可当 3）移入 gaia 区（规范化顺序见 state.ts movePowerToGaia）；
+ *   brainstone 算一枚）移入 gaia 区（规范化顺序见 state.ts movePowerToGaia）；
  * - gaiaformer available-1，登记 gaiaProjectsInProgress；下轮盖亚阶段
  *   transdim→gaia（turn.ts settleGaiaPhase 转化，gaiaformer 留置星球）。
  * 每回合 1 次（主行动），多个 gaiaformer 可分多回合各启动一个。
  */
 import { IllegalActionError } from '../errors.js';
+import { grantActionCharge } from './charge.js';
 import type {
   Action,
   AdvTechTileId,
@@ -23,9 +24,9 @@ import type {
   TechTileId,
 } from '../types.js';
 import type { HexKey } from '../hex.js';
-import { minDistanceToAny } from '../map.js';
+import { mapKeys, minDistanceToAny } from '../map.js';
 import { RESEARCH_TRACKS } from '../data/research.js';
-import { moveGaiaPowerToBowl, movePowerToGaia, movePowerToGaiaFrom, player, spendResources } from '../state.js';
+import { moveGaiaPowerToBowl, movePowerToGaia, movePowerToGaiaFrom, player, powerTokensInCycle, spendResources } from '../state.js';
 import { activateNextGaiaPending } from '../turn.js';
 import { applyTechTileChoice, type TechTileChoice } from './tech.js';
 import type { ResearchAdvanceChoice } from './research.js';
@@ -47,18 +48,14 @@ export function gaiaProjectCost(p: PlayerState): number | null {
   return RESEARCH_TRACKS.gaia.levels[lvl - 1]?.gaiaProjectCost ?? null;
 }
 
-/** 可移入 gaia 区的 power 总量（三区 token + brainstone 当 3）。 */
-function movablePower(p: PlayerState): number {
-  const pw = p.power;
-  return pw.bowl1 + pw.bowl2 + pw.bowl3 + (pw.brainstone !== 'none' ? 3 : 0);
-}
-
 /** 计算盖亚计划目标与最小成本；非法返回 null（枚举与 apply 共用）。 */
 export function computeGaiaProjectTarget(
   state: GameState,
   idx: PlayerIndex,
   hexKey: HexKey,
   opts?: GaiaProjectOptions,
+  sources?: HexKey[],
+  precomputedRange?: number,
 ): { qic: number; powerCost: number } | null {
   const p = state.players[idx];
   const hex = state.map[hexKey];
@@ -76,11 +73,13 @@ export function computeGaiaProjectTarget(
     return null;
   }
   const powerCost = gaiaProjectCost(p);
-  if (powerCost === null || movablePower(p) < powerCost) {
+  const rules = state.config.powerTokenRules;
+  const legacyStone = rules === 'legacy' && p.power.brainstone !== 'none' ? 2 : 0;
+  if (powerCost === null || powerTokensInCycle(p, rules) + legacyStone < powerCost) {
     return null;
   }
-  const range = rangeOf(p) + (opts?.tempRange ?? 0);
-  const need = minDistanceToAny(state.map, rangeSources(state, idx), hexKey) - range;
+  const range = (precomputedRange ?? rangeOf(p)) + (opts?.tempRange ?? 0);
+  const need = minDistanceToAny(state.map, sources ?? rangeSources(state, idx), hexKey) - range;
   return { qic: need > 0 ? Math.ceil(need / 2) : 0, powerCost };
 }
 
@@ -88,8 +87,18 @@ export function computeGaiaProjectTarget(
 export function enumerateGaiaProject(state: GameState, idx: PlayerIndex, opts?: GaiaProjectOptions): Action[] {
   const p = state.players[idx]!;
   const out: Action[] = [];
-  for (const key of Object.keys(state.map) as HexKey[]) {
-    const t = computeGaiaProjectTarget(state, idx, key, opts);
+  if (p.gaiaformers.available < 1) return out;
+  const powerCost = gaiaProjectCost(p);
+  if (powerCost === null) return out;
+  const rules = state.config.powerTokenRules;
+  const legacyStone = rules === 'legacy' && p.power.brainstone !== 'none' ? 2 : 0;
+  if (powerTokensInCycle(p, rules) + legacyStone < powerCost) return out;
+  const sources = rangeSources(state, idx);
+  const baseRange = rangeOf(p);
+  for (const key of mapKeys(state.map)) {
+    const cell = state.map[key]!;
+    if (cell.planet !== 'transdim' || cell.building !== undefined || cell.ship !== undefined) continue;
+    const t = computeGaiaProjectTarget(state, idx, key, opts, sources, baseRange);
     if (t !== null && p.resources.qic >= t.qic) {
       out.push({ type: 'start-gaia-project', hex: key });
     }
@@ -108,7 +117,7 @@ export function applyGaiaProject(state: GameState, idx: PlayerIndex, hexKey: Hex
   if (opts?.powerFrom !== undefined) {
     movePowerToGaiaFrom(p, opts.powerFrom);
   } else {
-    movePowerToGaia(p, t.powerCost);
+    movePowerToGaia(p, t.powerCost, state.config.powerTokenRules);
   }
   p.gaiaformers.available -= 1;
   state.gaiaProjectsInProgress.push({ player: idx, hex: hexKey });
@@ -174,5 +183,6 @@ export function applyItarsGaiaTech(
     choice.research = { track: action.research };
   }
   // itars 换板的研究推进在枚举层已禁用 L5，不会产生 Lost Planet 充能邀约。
-  applyTechTileChoice(state, pending.player, choice);
+  const result = applyTechTileChoice(state, pending.player, choice);
+  grantActionCharge(state, pending.player, result.charge);
 }

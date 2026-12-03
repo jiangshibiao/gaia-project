@@ -78,6 +78,8 @@ export interface Cfg {
     gaiaCostDiscountMult: number;
     /** Baltaks 自带 Gaia L1 时，L2 为后续盖亚机/QIC 供给的期权值（默认 0）。 */
     startingGaiaOption: number;
+    /** LF 巴尔塔克改造单元的逐轮 QIC 收入与可支付的两次研究。 */
+    baltaksMachineIncome: boolean;
     /** 终局每轨 L3/L4/L5 各 +4vp。 */
     milestoneVp: number;
     /** L2–L4 每级的连续爬轨奖励（默认 0，纯估价规划消融位）。 */
@@ -188,6 +190,8 @@ export interface Cfg {
     ac1IncomeMult: number;
     /** AC2 额外 1Q 新解锁的真实 QIC/飞船行动价值倍率（默认 0，消融位）。 */
     ac2QicOutletMult: number;
+    /** LF 末轮首座学院在同一建设和科技选择下可领取一次个人行动。 */
+    finalAcademyAction: boolean;
   };
   federation: {
     /** 联邦基底（L5/高级板门票 + 零和挤压；3 联邦是获胜底线，能组就组）。 */
@@ -315,6 +319,14 @@ export interface Cfg {
   charge: {
     /** leech 接受的 vp 成本率（accept = amount×chargePower×chargeMult − vpCost×rate）。 */
     vpCostRate: number;
+    /** LF 末轮按终局资源分及立即可花魔力估价付分充能。 */
+    finalRoundResourceCost: boolean;
+    /** 已 Pass 且下轮收入能独自充满时，保留付费邀约的 VP。 */
+    passedIncomeCharge: boolean;
+    /** LF 轮初两种顺序先比较实充步数，再比较立刻可花的魔力。 */
+    preferReadyIncome: boolean;
+    /** 地球人结束盖亚阶段前，领取仍能放进库存的资源。 */
+    collectTerransGaiaIncome: boolean;
     /** Tinkering 充能片是否共用 leech 的阶段倍率（默认 false）。 */
     tinkeringPhaseMult: boolean;
     /** 收入顺序结算后，最佳后续主行动静态分的折算（默认 0，真实魔力门槛消融位）。 */
@@ -344,6 +356,8 @@ export interface Cfg {
     finalProgressMult: number;
     /** 开局落点 1–3 格内飞船的递减可达性（默认 0，参考实现开局先验的消融位）。 */
     shipAccess: number;
+    /** 起始布局按可派穿梭机数量估算登船的平均补程费。 */
+    fleetRangeCost: boolean;
     /** 附近两个最佳可殖民目标的真实卫星连通潜力（默认 0，消融位）。 */
     regionCluster: number;
     deepSpace: number;
@@ -441,6 +455,23 @@ export interface Cfg {
     incomeCapMult: number;
     /** 第六轮资源是否直接复用引擎终局转换（默认 false，保留旧近似）。 */
     exactRound6Resources: boolean;
+    /** 终盘估价中静态行动分的辅助倍率。null 使用常规叶估值。 */
+    endgameActionWeight: number | null;
+    endgameFromRound: 5 | 6;
+    /** 末轮按实际知识库存分配研究等级，计入与船格共用的 QIC。 */
+    endgameResearchBudget: boolean;
+    /** 收官估值中后续可执行联邦/研究/船格的折算系数（默认 0.7）。 */
+    endgameFutureMult: number;
+    /** 收官估值中循环魔豆不足、但可用余矿 o-t 补足卫星费的联邦净收益权重（扣除缺豆矿成本），默认 0。 */
+    endgameOreSatelliteMult: number;
+    /** 收官预算计入尚未使用的学院和科技片资源行动。 */
+    endgamePrivateActions: boolean;
+    /** LF 末轮决定 Pass 时比较可领七分科技片的实际结算分。 */
+    endgamePassPointTile: boolean;
+    /** LF 末轮矿用尽时，检查升贸易站后再建矿的实际结算分。 */
+    endgamePassMineSupply: boolean;
+    /** LF 末轮 Pass 前按实付费用检查能否补豆取得圣器。 */
+    endgamePassArtifact: boolean;
     /** 已登叛乱号但不足 3Q 时的标准科技净期权倍率（默认 0，不重复当前合法行动）。 */
     shipTechOptionMult: number;
     /** 每轮持续 PI 能力在叶估值中的折算（目前用于 Firaks 降级爬轨）。 */
@@ -452,6 +483,22 @@ export interface Cfg {
     /** 第 2/3 簇潜力权重（相对第 1 簇）——多簇并行是 3 联邦的几何前提。 */
     fedGroup2Mult: number;
     fedGroup3Mult: number;
+    /** 第六轮整段真实终局推演复核（候选首步与原选在相同基线策略下打至终局，精确终分严格更高才改选）。 */
+    endgameRollout: {
+      enabled: boolean;
+      /** 整段终局推演启用的最早轮次（默认 6=仅末轮；5=第五轮起启用）。 */
+      minRound: 5 | 6;
+      /** 每座位第六轮前几个干净主决策点启用（无 pending/turnHold/进行中筹资）。 */
+      maxTurns: number;
+      /** 每座位第五轮前几个干净主决策点启用。 */
+      r5MaxTurns: number;
+      /** 每个决策点除原选外最多验证几个单步候选首步。 */
+      maxCandidates: number;
+      /** 是否追加纯收官口径的「免费兑换 → 主行动」筹资序列候选（默认 false）。 */
+      fundedPrefixes: boolean;
+      /** 进行中的多步筹资是否还原为完整序列参与终局推演复核（默认 'none'=直接放行；'round6'=仅第六轮；'all'=R5–R6）。 */
+      verifyPayments: 'none' | 'round6' | 'all';
+    };
   };
   /** 自我深搜：只展开我的行动序列，对手可占位或用单步估价引导。 */
   selfSearch: {
@@ -545,6 +592,10 @@ export interface Cfg {
     upgradeOrderMult: number;
     /** 研究板资源行动后新解锁升级的静态分权重；比较真实两段叶值，默认 0。 */
     resourceUpgradeMult: number;
+    /** 船上资源行动（ship-2c1q）后新解锁升级/叛乱号买片的静态分权重；比较真实两段叶值，默认 0。 */
+    shipGainFollowUpMult: number;
+    /** R5–R6 收官分支中资源行动后新解锁建矿/升级的静态分权重；终态用 closingValue 计价，默认 0。 */
+    closingResourceChainMult: number;
     /** power7 后新解锁普通联邦的静态分权重；比较真实两段叶值，默认 0。 */
     resourceFederationMult: number;
     /** 前三轮 power1/5 后新解锁研究的静态分权重；比较真实两段叶值，默认 0。 */
@@ -558,6 +609,36 @@ export interface Cfg {
       mult: number;
       /** 只在前几轮使用；0 = 全程。 */
       maxRound: number;
+    };
+    /** 前中期无双重计价的轮末推进：冻结对手版面，滚动己方剩余主行动至 Pass 并预结下轮收入。 */
+    roundRollout: {
+      enabled: boolean;
+      minRound: number;
+      maxRound: number;
+      /** 参与轮末推进比较的根候选数（含原前瞻首选）。 */
+      rootCap: number;
+      /** 根行动之后最多再模拟几个己方主行动。 */
+      depth: number;
+      /** rollout 内每步用静态分预筛的分支数。 */
+      branch: number;
+      /** 超过原首选轮末估值多少才改选。 */
+      margin: number;
+      /** 相对原前瞻值最多允许损失的分数（安全护栏）。 */
+      maxLoss: number;
+      /** R5–R6 收官轮相对原前瞻值最多允许损失的分数（避免单手即 Pass 的 closingValue 筛掉铺垫行动）。 */
+      closingMaxLoss: number;
+      /** 去重轮首估值中未来收入 NPV 的倍率。 */
+      incomeMult: number;
+      /** 去重轮首估值中当前库存的倍率。 */
+      stockMult: number;
+      /** 去重轮首估值中已探索飞船的倍率。 */
+      shipMult: number;
+      /** 根候选除静态前 rootCap 外，是否为每个缺席行动域补入该域最优候选（仍受 maxLoss 约束）。 */
+      diverseRoots: boolean;
+      /** 去重轮首估值中每个矿点的结构资产倍率（×mine.base×min(1, roundsLeft/3)），默认 0。 */
+      mineAssetMult: number;
+      /** 去重轮首估值中轨道 L2–L4 进度承诺的倍率（×research.levelCommit×max(0, min(lvl,4)-1)），默认 0。 */
+      researchCommitMult: number;
     };
     /** 负分兑换只在其后恰好解锁的主行动中比较，不为已合法行动倾倒资源。 */
     resourceBridge: {
@@ -590,6 +671,32 @@ export interface Cfg {
     pruneLostPlanetChoices: boolean;
     /** Firaks 的 PI 是否参与升级域 topK；关闭后仅保留本族 PI，不放宽其他升级。 */
     pruneFiraksPlanetaryInstitute: boolean;
+    /** 前四轮组联邦前，比较能减少该标记所需卫星的建设。 */
+    buildBeforeFederation: boolean;
+    /** R2–R4 准备 Pass 时，检查烧豆支付公共资源格能否解锁建设。 */
+    burnForConstruction: boolean;
+    /** R1–R4 比较兑换后可支付、且拿板升轨会立即补回兑换成本的升级。 */
+    fundReimbursedUpgrade: boolean;
+    /** Geodens 建成研究所后仍可支付第一种异星矿时，评估当前行动会否失去该机会。 */
+    geodensInstituteMine: boolean;
+    /** Firaks 已有实验室时，保留可立即降级升轨的研究所建设与付款。 */
+    firaksInstituteDowngrade: boolean;
+    /** 允许 Firaks 通过连续的免费兑换付清研究所和所需的贸易站。 */
+    firaksInstituteExchanges: boolean;
+    /** LF 兰提达前五轮保留一枚可升级的矿。 */
+    preserveLantidsMine: boolean;
+    /** 伊维茨先放站省下建矿补程，或在 Pass 前使用免费站位。 */
+    ivitsStationBeforeMineOrPass: boolean;
+    /** 下轮收入将超过知识上限时，在 Pass 前购买一次研究。 */
+    researchBeforeOverflow: boolean;
+    /** 原定 Pass 时领取本轮未用的学院或科技行动奖励。 */
+    collectBeforePass: boolean;
+    /** 支付魔豆、登船、四充或研究升至三级前，按实际魔力碗结算决定是否先换钱。 */
+    cashRecoverablePower: boolean;
+    /** 确定 Pass 后按新推进片收入把会溢出的矿兑换为钱。 */
+    sellOverflowOreBeforeIncome: boolean;
+    /** 准备跳过或检视圣器时，考虑收入足以返还六豆的魔力圣器。 */
+    powerIncomeArtifact: boolean;
     /** 普通族前两枚起始矿的联合叶估值倍率；默认 0，忽略对手占位且不启用通用深搜。 */
     setupPairFollowUp: number;
     /** 每行动域进入仿真的候选数（Brass 经验：K 过大反而更差）。 */
@@ -646,6 +753,7 @@ export const BASE_CFG: Cfg = {
     lostPlanetShapeMult: 0,
     gaiaCostDiscountMult: 0,
     startingGaiaOption: 0,
+    baltaksMachineIncome: false,
     milestoneVp: 4,
     levelCommit: 0,
     advancedApproachMult: 0,
@@ -699,6 +807,7 @@ export const BASE_CFG: Cfg = {
     academyBonus: 0,
     ac1IncomeMult: 1,
     ac2QicOutletMult: 0,
+    finalAcademyAction: false,
   },
   federation: {
     base: 10,
@@ -776,6 +885,10 @@ export const BASE_CFG: Cfg = {
   },
   charge: {
     vpCostRate: 1,
+    finalRoundResourceCost: false,
+    passedIncomeCharge: false,
+    preferReadyIncome: false,
+    collectTerransGaiaIncome: false,
     tinkeringPhaseMult: false,
     incomeOrderMainMult: 0,
     incomeOrderRealMain: false,
@@ -796,6 +909,7 @@ export const BASE_CFG: Cfg = {
     futureMineMult: 0,
     finalProgressMult: 0,
     shipAccess: 0,
+    fleetRangeCost: false,
     regionCluster: 0,
     deepSpace: 0.5,
   },
@@ -848,6 +962,15 @@ export const BASE_CFG: Cfg = {
     incomeMult: 0.5,
     incomeCapMult: 0,
     exactRound6Resources: false,
+    endgameActionWeight: null,
+    endgameFromRound: 6,
+    endgameResearchBudget: false,
+    endgameFutureMult: 0.7,
+    endgameOreSatelliteMult: 0,
+    endgamePrivateActions: false,
+    endgamePassPointTile: false,
+    endgamePassMineSupply: false,
+    endgamePassArtifact: false,
     piAbilityMult: 0.7,
     shipTechOptionMult: 0,
     firaksAbilityMult: 0,
@@ -856,6 +979,7 @@ export const BASE_CFG: Cfg = {
     // 快速 eval 关闭第 2/3 簇额外权重，60 种子配对后 VP 与科技改善、联邦不变。
     fedGroup2Mult: 0.35,
     fedGroup3Mult: 0.2,
+    endgameRollout: { enabled: false, minRound: 6, maxTurns: 3, r5MaxTurns: 2, maxCandidates: 5, fundedPrefixes: false, verifyPayments: 'none' },
   },
   selfSearch: {
     // depth4+6000 为当前平衡点：depth5 紧帽均分更高但最高均值下降（深度抬
@@ -914,11 +1038,14 @@ export const BASE_CFG: Cfg = {
     exploreDevelopmentMult: 0,
     upgradeOrderMult: 0,
     resourceUpgradeMult: 0,
+    shipGainFollowUpMult: 0,
+    closingResourceChainMult: 0,
     resourceFederationMult: 0,
     resourceResearchMult: 0,
     resourceMineMult: 0,
     freeConversionFloor: -0.1,
     qicTechBridge: { mult: 0, maxRound: 3 },
+    roundRollout: { enabled: false, minRound: 2, maxRound: 4, rootCap: 4, depth: 2, branch: 3, margin: 2, maxLoss: 8, closingMaxLoss: 8, incomeMult: 0.85, stockMult: 0.6, shipMult: 0.4, diverseRoots: false, mineAssetMult: 0, researchCommitMult: 0 },
     resourceBridge: { enabled: false, maxLoss: 8, freeCap: 4, mainCap: 4, maxConversions: 1, maxRound: 0, scope: 'all', factionPiOnly: false, advancedOnly: false, federationOnly: false },
     leafWeight: 1.2,
     preserveUpgradeTargets: false,
@@ -926,6 +1053,19 @@ export const BASE_CFG: Cfg = {
     pruneIvitsSpaceStations: true,
     pruneLostPlanetChoices: true,
     pruneFiraksPlanetaryInstitute: true,
+    buildBeforeFederation: false,
+    burnForConstruction: false,
+    fundReimbursedUpgrade: false,
+    geodensInstituteMine: false,
+    firaksInstituteDowngrade: false,
+    firaksInstituteExchanges: false,
+    preserveLantidsMine: false,
+    ivitsStationBeforeMineOrPass: false,
+    researchBeforeOverflow: false,
+    collectBeforePass: false,
+    cashRecoverablePower: false,
+    sellOverflowOreBeforeIncome: false,
+    powerIncomeArtifact: false,
     setupPairFollowUp: 0,
     topK: {
       mine: 5,

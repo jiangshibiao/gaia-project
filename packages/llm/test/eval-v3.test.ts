@@ -1,3 +1,4 @@
+import { preserveLantidsMine } from '../src/heuristic2/factions.js';
 /**
  * 估价机制定向测试：
  * - vpPullMult：LF 登船费门槛拉力（vp<5 且有穿梭机 → VP 收益加权）；
@@ -19,11 +20,13 @@ import {
   FINAL_RANK_VP,
   finalCount,
   gainResources,
+  hexDistance,
   hexesWithin,
   lostPlanetCandidates,
   mapNeighbors,
   minDistanceToAny,
   newGame,
+  parseHexKey,
   rangeOf,
   stableStringify,
   terraformStepsFor,
@@ -39,11 +42,11 @@ import { EVAL_OVERRIDES } from '../src/agents/eval.js';
 import { mergeCfg } from '../src/heuristic2/cfg.js';
 import { evalCtx } from '../src/heuristic2/context.js';
 import { chooseWithLookahead, intTechChainValue, pruneCandidates, safeScore, scoredActions, shipQicUnlockValue } from '../src/heuristic2/lookahead.js';
-import { upgradeContinuations } from '../src/heuristic2/upgrade-chain.js';
+import { upgradeContinuations, upgradeOptionsAfter } from '../src/heuristic2/upgrade-chain.js';
 import { bestMineFollowUp } from '../src/heuristic2/mine-chain.js';
 import { bestShipDevelopmentFollowUp } from '../src/heuristic2/ship-chain.js';
 import { bestUpgradeOrderFollowUp } from '../src/heuristic2/upgrade-pair.js';
-import { bestResourceFederationFollowUp, bestResourceMineFollowUp, bestResourceResearchFollowUp, bestResourceUpgradeFollowUp } from '../src/heuristic2/resource-chain.js';
+import { bestResourceFederationFollowUp, bestResourceMineFollowUp, bestResourceResearchFollowUp, bestResourceUpgradeFollowUp, bestShipGainTechFollowUp } from '../src/heuristic2/resource-chain.js';
 import { qicTechBridgeValue } from '../src/heuristic2/qic-tech-bridge.js';
 import { federationPlanBonus } from '../src/heuristic2/federation-plan.js';
 import { adjustOpeningPlan, assessOpeningPlan, openingPlanApplies, openingPlanBonus, openingPlanBudget, openingPlanBudgetCoverage, selectOpeningPlan } from '../src/heuristic2/opening-plan.js';
@@ -233,6 +236,27 @@ describe('动态开局计划', () => {
     state.map[near]!.building = { type: 'lab', player: 0 };
     state.map[far]!.building = { type: 'ts', player: 0 };
     expect(openingPlanBudget(state, 0, 'planetary-institute-engine')).toEqual({ ore: 4, credits: 6 });
+  });
+
+  it.each([false, true])('Pass 只在同组有可推进计划的主行动时扣分，预算估价 %s', (includeEconomy) => {
+    const state = actionState();
+    const hex = (Object.keys(state.map) as HexKey[]).find(key => state.map[key]!.planet === 'terra')!;
+    state.map[hex]!.building = { type: 'mine', player: 0 };
+    state.players[0]!.buildings.mine = 7;
+    const legal = enumerateActions(state, 0);
+    const pass = legal.find(action => action.type === 'pass')!;
+    const conversion = legal.find(action => action.type === 'free-conversion')!;
+    const upgrade = legal.find(action => action.type === 'upgrade' && action.to === 'ts')!;
+    const scorePass = (actions: Action[]) => {
+      const ranked = adjustOpeningPlan(state, 0, 'academy-engine',
+        actions.map((action, index) => ({ action, index, score: 0 })), includeEconomy);
+      expect(ranked.plan).toBe('academy-engine');
+      return ranked.scored.find(candidate => candidate.action === pass)!.score;
+    };
+    const alone = openingPlanBonus(state, 0, 'academy-engine', pass, false, includeEconomy);
+    expect(scorePass([pass, conversion])).toBe(alone);
+    expect(scorePass([pass, conversion, upgrade])).toBeCloseTo(alone - 8, 10);
+    expect(scorePass([upgrade, pass, conversion])).toBeCloseTo(alone - 8, 10);
   });
 
   it('开局计划加成后按新分数重排，topK 使用同一顺序', () => {
@@ -557,15 +581,17 @@ describe('Ambas 交换 PI 的联邦收益', () => {
     state.players[0]!.power.brainstone = 'none';
     expect(enumerateActions(state, 0).some((a) => a.type === 'form-federation')).toBe(false);
     const action: Action = { type: 'special-action', action: 'ambas-swap', payload: { hex: path[0]! } };
-    const ctx = evalCtx(state, 0, {});
-    const next = structuredClone(state);
-    next.map[piHex]!.building = { type: 'mine', player: 0 };
-    next.map[path[0]!]!.building = { type: 'pi', player: 0 };
+    const ctx = evalCtx(state, 0, { federation: { tokenOutletMult: 0.25 } });
+    const next = applyAction(state, action);
+    next.turnHold = null;
+    next.currentPlayerIdx = 0;
+    expect(enumerateActions(next, 0).some(a => a.type === 'special-action' && a.action === 'ambas-swap')).toBe(false);
     const best = Math.max(...enumerateActions(next, 0).filter((a) => a.type === 'form-federation').map((a) =>
       scoreAction(evalCtx(next, 0, ctx.cfg), a),
     ));
     expect(best).toBeGreaterThan(0);
     expect(scoreAction(ctx, action)).toBeCloseTo(best, 6);
+    expect(state.players[0]!.roundAbilityUsed).not.toContain('ambas-swap');
   });
 });
 
@@ -659,7 +685,7 @@ describe('候选级科技链与 Lost Fleet 规划', () => {
     expect(scoreAction(evalCtx(state, 0), action)).toBe(bowl3Score - 3);
   });
 
-  it('Taklons 圣器弃豆最后才用 III 区脑石，且只计一枚 III token 成本', () => {
+  it('Taklons 检视圣器优先弃普通豆，最后一枚脑石从循环移出', () => {
     const action: Action = { type: 'inspect-artifact', artifact: 'art-3c3o' };
     for (const brainstone of ['bowl1', 'bowl2', 'bowl3'] as const) {
       const state = lfState();
@@ -667,15 +693,12 @@ describe('候选级科技链与 Lost Fleet 规划', () => {
       p.faction = 'taklons';
       p.power = { ...p.power, bowl1: 0, bowl2: 0, bowl3: 5, brainstone };
       const ctx = evalCtx(state, 0);
-      const expectedCost = (brainstone === 'bowl3' ? 6 : 5) * ctx.cfg.resources.spendPower;
+      const expectedCost = 5 * ctx.cfg.resources.spendPower + (brainstone === 'bowl3' ? 3 * ctx.cfg.resources.spendPower : ctx.cfg.resources.powerToken);
       expect(artifactPowerCost(ctx)).toBeCloseTo(expectedCost, 6);
       expect(scoreAction(ctx, action)).toBeCloseTo(
         gainValue(ctx, { credits: 3, ore: 3 }) + ctx.cfg.artifact.earlyResourceBonus - expectedCost,
         6,
       );
-      p.power.brainstone = 'none';
-      expect(artifactPowerCost(ctx)).toBeGreaterThan(expectedCost);
-      p.power.brainstone = brainstone;
       if (brainstone !== 'bowl3') continue;
       state.phase = 'action';
       state.setupStage = null;
@@ -683,9 +706,13 @@ describe('候选级科技链与 Lost Fleet 规划', () => {
       state.currentPlayerIdx = 0;
       state.board.ships.find((s) => s.id === 'twilight')!.artifacts = [{ id: 'art-3c3o' }];
       p.shuttles = [{ ship: 'twilight', slot: 0 }];
+      p.power.brainstone = 'gaia';
+      expect(() => applyAction(state, action)).toThrow();
+      p.power.brainstone = brainstone;
       const next = applyAction(state, action);
       expect(next.players[0]!.power.bowl3).toBe(0);
-      expect(next.players[0]!.power.brainstone).toBe('bowl1');
+      expect(next.players[0]!.power.brainstone).toBe('none');
+      expect(next.players[0]!.powerStats.discarded - p.powerStats.discarded).toBe(6);
     }
   });
 
@@ -803,7 +830,7 @@ describe('候选级科技链与 Lost Fleet 规划', () => {
     p.vp = 10;
     state.pending = { kind: 'charge', queue: [{ player: 0, amount: 4, vpCost: 3 }] };
     const score = scoreAction(evalCtx(state, 0), { type: 'charge' });
-    expect(score).toBeCloseTo(0.75 * 1.4, 6);
+    expect(score).toBeCloseTo(2 * 0.75 * 1.4 - evalCtx(state, 0).cfg.charge.vpCostRate, 6);
     p.power.bowl1 = 2;
     expect(scoreAction(evalCtx(state, 0), { type: 'charge' })).toBeGreaterThan(0);
   });
@@ -1133,6 +1160,56 @@ describe('开局后续建矿估值', () => {
 
 
 describe('弱族候选语义', () => {
+  it('兰提达前五轮保留最后一枚可升级矿，普通建矿和推进片均检查真实落点', async () => {
+    const state = newGame({ playerCount: 2, seed: 101, factions: ['lantids', 'terrans'], lostFleet: true });
+    state.phase = 'action';
+    state.round = 4;
+    state.setupStage = null;
+    state.setupQueue = [];
+    const p = state.players[0]!;
+    p.buildings.mine = 1;
+    p.buildings.lab--;
+    p.booster = 'booster5';
+    p.resources = { ore: 6, credits: 10, knowledge: 0, qic: 2 };
+    const hex = { sector: '1', planet: 'terra', federations: [], deepSpace: false } as const;
+    state.map = {
+      '0,0': { ...hex, federations: [], building: { type: 'lab', player: 0 } },
+      '1,0': { ...hex, federations: [], building: { type: 'mine', player: 1 } },
+      '0,1': { ...hex, federations: [] },
+      '-1,0': { ...hex, planet: 'lost', federations: [], satelliteOf: 1 },
+    };
+    for (let q = 2; q < 9; q++) {
+      state.map[`${q},0`] = { ...hex, federations: [], additionalMine: 0, building: { type: 'mine', player: 1 } };
+    }
+    const lastShared: Action = { type: 'build-mine', hex: '1,0' };
+    const boosted: Action = { type: 'special-action', action: 'booster5', payload: { hex: '1,0' } };
+    const ordinary: Action = { type: 'build-mine', hex: '0,1' };
+    const legal = enumerateActions(state, 0);
+    const onLost: Action = { type: 'build-mine', hex: '-1,0' };
+    const options = [lastShared, boosted, onLost, ordinary];
+    for (const a of options) expect(legal).toContainEqual(a);
+    const kept = () => preserveLantidsMine(evalCtx(state, 0), options);
+    expect(kept()).toEqual([ordinary]);
+    const agent = createAgent('builtin:eval', { seat: 0 });
+    expect((await agent.decide(state, 0, options)).action).toEqual(ordinary);
+    expect(preserveLantidsMine(evalCtx(state, 0), [boosted])).toEqual([boosted]);
+    state.pending = { kind: 'free-mine', player: 0, opts: {}, thenCharge: [] };
+    const freeMine: Action = { type: 'free-mine', hex: '0,1' };
+    const freeLost: Action = { type: 'free-mine', hex: '-1,0' };
+    const choices = enumerateActions(state, 0);
+    expect(choices).toContainEqual(freeLost);
+    expect(choices).toContainEqual(freeMine);
+    expect(preserveLantidsMine(evalCtx(state, 0), choices)).toEqual([freeMine]);
+    expect(preserveLantidsMine(evalCtx(state, 0), [freeLost])).toEqual([freeLost]);
+    state.pending = null;
+    state.round = 6;
+    expect(kept()).toBe(options);
+    state.round = 5;
+    delete state.map['2,0']!.additionalMine;
+    p.buildings.mine = 2;
+    expect(kept()).toBe(options);
+  });
+
   it('Lantids 附加矿不收改造费、不计新星球类型', () => {
     const state = newGame({ playerCount: 4, seed: 101, factions: ['lantids', 'terrans', 'xenos', 'geodens'], lostFleet: true });
     const keys = Object.keys(state.map) as HexKey[];
@@ -1201,7 +1278,90 @@ describe('深搜叶估值的发展项', () => {
 });
 
 
+describe('地球人盖亚阶段兑换', () => {
+  function phase(tokens: number, credits: number) {
+    const state = newGame({ playerCount: 2, seed: 7, lostFleet: true, factions: ['terrans', 'itars'] });
+    state.phase = 'action';
+    state.setupQueue = [];
+    state.setupStage = null;
+    state.round = 3;
+    state.players[0]!.buildings.pi = 0;
+    state.players[0]!.resources = { ore: 15, knowledge: 15, credits, qic: 0 };
+    state.players[0]!.power.gaia = tokens;
+    state.players[1]!.buildings.pi = 0;
+    state.players[1]!.power.gaia = 4;
+    state.pending = { kind: 'terrans-gaia', player: 0 };
+    state.gaiaPhaseQueue = [1];
+    return state;
+  }
+  const choose = async (state: GameState) =>
+    (await createAgent('builtin:eval', { seat: 0 }).decide(state, 0, enumerateActions(state, 0))).action;
+
+  it('先领取最后一钱，在库存满后结束，余豆归 II 区并交给下一座位', async () => {
+    const state = phase(3, 29);
+    const direct = applyAction(state, { type: 'terrans-gaia-done' });
+    const credit = await choose(state);
+    expect(credit).toEqual({ type: 'free-conversion', conversion: 'terrans-gaia-c' });
+    const next = applyAction(state, credit);
+    const done = await choose(next);
+    expect(done).toEqual({ type: 'terrans-gaia-done' });
+    const end = applyAction(next, done);
+    expect(end.pending).toEqual({ kind: 'itars-gaia', player: 1 });
+    direct.players[0]!.resources.credits++;
+    expect(end).toEqual(direct);
+  });
+
+  it('钱与知识已满时按实际魔豆数领取矿或无上限的 QIC', async () => {
+    const three = phase(3, 30);
+    three.players[0]!.resources.ore = 14;
+    expect(await choose(three)).toEqual({ type: 'free-conversion', conversion: 'terrans-gaia-o' });
+    const four = phase(4, 30);
+    const qic = await choose(four);
+    expect(qic).toEqual({ type: 'free-conversion', conversion: 'terrans-gaia-q' });
+    const next = applyAction(four, qic);
+    expect(next.players[0]!.resources.qic).toBe(1);
+    expect(await choose(next)).toEqual({ type: 'terrans-gaia-done' });
+  });
+});
+
 describe('充能响应决策路径', () => {
+  it('LF 轮初收入先取最多实充步数，同步数优先保留可立即花费的魔力', async () => {
+    const state = lfState();
+    state.phase = 'action';
+    const p = state.players[0]!;
+    Object.assign(p.power, { bowl1: 0, bowl2: 4, bowl3: 0, brainstone: 'none' });
+    state.pending = { kind: 'income-order', player: 0, tokens: 1, charge: 4 };
+    const agent = createAgent('builtin:eval', { seat: 0 });
+    const pick = async () => (await agent.decide(state, 0, enumerateActions(state, 0).reverse())).action;
+    // 两种均实充四步。先充能让四颗旧豆进 III，先拿新豆只有三颗进 III。
+    expect(await pick()).toEqual({ type: 'income-order', order: 'charge-first' });
+
+    // 先充能虽能立即花三点，却浪费两步。先拿三豆可充满五步，有两颗豆进 III。
+    p.power.bowl2 = 3;
+    state.pending = { kind: 'income-order', player: 0, tokens: 3, charge: 5 };
+    expect(await pick()).toEqual({ type: 'income-order', order: 'tokens-first' });
+  });
+
+  it('主动充能选择可到达的最远脑石位置', async () => {
+    const state = newGame({ playerCount: 2, seed: 7, factions: ['taklons', 'terrans'] });
+    const p = state.players[0]!;
+    Object.assign(p.power, { bowl1: 0, bowl2: 2, bowl3: 1, brainstone: 'bowl3' });
+    state.pending = { kind: 'brainstone-charge', player: 0, then: null,
+      alternative: { ...p.power, bowl2: 1, bowl3: 2, brainstone: 'bowl2' } };
+    const decision = await createAgent('builtin:eval', { seat: 0 }).decide(state, 0, enumerateActions(state, 0).reverse());
+    expect(decision.action).toEqual({ type: 'brainstone-charge', destination: 'bowl3' });
+  });
+  it('塔克隆研究所先用邀约把脑石充进 III，再获得新豆', async () => {
+    const state = newGame({ playerCount: 2, seed: 7, factions: ['taklons', 'xenos'], lostFleet: true });
+    const p = state.players[0]!;
+    p.buildings.pi = 0;
+    Object.assign(p.power, { bowl1: 0, bowl2: 1, bowl3: 0, brainstone: 'bowl2' });
+    state.round = 2;
+    state.pending = { kind: 'charge', queue: [{ player: 0, amount: 1, vpCost: 0 }] };
+    const legal = enumerateActions(state, 0);
+    const decision = await createAgent('builtin:eval', { seat: 0 }).decide(state, 0, legal);
+    expect(decision.action).toEqual({ type: 'charge', tokenAfterCharge: true, brainstoneFirst: true });
+  });
   it('前期即使扣 1vp 也接受 2pw，不被深搜库存折价否决', async () => {
     const state = lfState();
     const p = state.players[0]!;
@@ -1670,8 +1830,13 @@ describe('Lost Planet 的真实终局边际', () => {
     const without = structuredClone(state);
     without.board.finalScoring = [];
     const tune = { research: { synergy: { final: 0 } } } as const;
-    expect(scoreAction(evalCtx(state, 0, tune), action) - scoreAction(evalCtx(without, 0, tune), action))
-      .toBeCloseTo(3 * 18 * evalCtx(state, 0, tune).cfg.final.actionWeight, 6);
+    const original = structuredClone(state);
+    const ctx = evalCtx(state, 0, tune);
+    const value = scoreAction(ctx, action);
+    expect(scoreAction(ctx, action)).toBe(value);
+    expect(state).toEqual(original);
+    expect(value - scoreAction(evalCtx(without, 0, tune), action))
+      .toBeCloseTo(3 * 18 * ctx.cfg.final.actionWeight, 6);
     const next = applyAction(state, action, { assumeLegal: true });
     expect(finalCount(next, 0, 'structure')).toBe(1);
     expect(finalCount(next, 0, 'planet-type')).toBe(1);
@@ -1734,6 +1899,55 @@ describe('Lost Planet 的种族建矿收益', () => {
 });
 
 describe('Lost Planet 的补程费用', () => {
+  it('失落星补进联邦的整组建筑计入终局位次，估价保留输入地图', () => {
+    const s = newGame({ playerCount: 4, seed: 3, factions: ['terrans', 'xenos', 'ambas', 'taklons'], lostFleet: true });
+    const p = s.players[0]!;
+    p.research.nav = 4;
+    p.federationTokens = [{ id: 'fed2', flipped: false }];
+    const empty = { planet: 'empty' as const, sector: '1', deepSpace: false, federations: [] };
+    s.map = {
+      '0,0': { ...empty, planet: 'terra', building: { player: 0, type: 'mine' } },
+      '2,0': { ...empty, satelliteOf: 0, federations: [0] },
+      '3,0': { ...empty }, '0,2': { ...empty },
+      '4,0': { ...empty, planet: 'terra', building: { player: 0, type: 'mine' } },
+      '8,0': { ...empty, planet: 'desert', building: { player: 1, type: 'mine' }, federations: [1] },
+    };
+    s.board.finalScoring = ['structureFed'];
+    s.board.roundScoring = [];
+    const original = structuredClone(s.map);
+    const ctx = evalCtx(s, 0, { research: { lostPlanetShapeMult: 0 }, final: { actionWeight: 1 } });
+    const score = (hex: HexKey) => scoreAction(ctx, { type: 'research', track: 'nav', flipToken: 'fed2', hex });
+    expect(score('3,0') - score('0,2')).toBeCloseTo(18, 6);
+    expect(s.map).toEqual(original);
+  });
+
+  it('同一决策中按拿片和盖片后的射程计价，含用即时收入才付得起的格', () => {
+    const s = lfState();
+    const p = s.players[0]!;
+    p.research.nav = 4;
+    p.resources.qic = 0;
+    p.federationTokens = [{ id: 'fed2', flipped: false }, { id: 'fed2', flipped: false }];
+    s.board.finalScoring = [];
+    s.board.roundScoring = [];
+    const empty = { planet: 'empty' as const, sector: '1', deepSpace: false, federations: [] };
+    s.map = { '0,0': { ...empty, planet: 'terra', building: { player: 0, type: 'mine' } },
+      '4,0': { ...empty }, '5,0': { ...empty } };
+    const difference = (ctx: ReturnType<typeof evalCtx>, choice: Extract<Action, {type: 'gain-tech-tile'}>) =>
+      scoreAction(ctx, { ...choice, lostPlanetHex: '4,0' }) - scoreAction(ctx, { ...choice, lostPlanetHex: '5,0' });
+    const tune = { research: { lostPlanetShapeMult: 0 } } as const;
+    const take: Extract<Action, {type: 'gain-tech-tile'}> = { type: 'gain-tech-tile', techTile: 'techlf2',
+      research: 'nav', flipToken: 'fed2' };
+    const ctx = evalCtx(s, 0, tune);
+    expect(difference(ctx, take)).toBeCloseTo(0, 6);
+    expect(difference(ctx, { ...take, techTile: 'tech1' })).toBeCloseTo(costValue(ctx, { qic: 1 }), 6);
+    p.techTiles = ['techlf2', 'tech2'];
+    p.resources.qic = 1;
+    const coverCtx = evalCtx(s, 0, tune);
+    const cover = { ...take, techTile: null, advTechTile: 'advtech2', coverTechTile: 'techlf2', researchFlipToken: 'fed2' } as const;
+    expect(difference(coverCtx, cover)).toBeCloseTo(costValue(coverCtx, { qic: 1 }), 6);
+    expect(difference(coverCtx, { ...cover, coverTechTile: 'tech2' })).toBeCloseTo(0, 6);
+  });
+
   it('按真实候选 QIC 成本区分远格与近格', () => {
     const state = lfState();
     const target = (Object.keys(state.map) as HexKey[]).find((hex) => state.map[hex]!.planet === 'empty')!;
@@ -2551,6 +2765,32 @@ describe('早期信用过剩估价', () => {
 });
 
 describe('导航研究的实际射程增量', () => {
+  it('生产配置下 L0→L1 不计虚构射程，L1→L2 才计入新可及星球', () => {
+    const state = lfState();
+    state.phase = 'action';
+    state.round = 2;
+    const p = state.players[0]!;
+    p.resources.knowledge = 8;
+    for (const cell of Object.values(state.map)) {
+      if (cell.building?.player === 0) delete cell.building;
+    }
+    const origin = (Object.keys(state.map) as HexKey[]).find(h => state.map[h]!.planet === 'terra')!;
+    state.map[origin]!.building = { type: 'mine', player: 0 };
+    const target = (Object.keys(state.map) as HexKey[]).find(h =>
+      h !== origin && state.map[h]!.planet === 'empty' && state.map[h]!.ship === undefined &&
+      hexDistance(parseHexKey(origin), parseHexKey(h)) === 2,
+    )!;
+
+    const scoreWithTarget = (level: number, planet: 'terra' | 'empty') => {
+      const s = structuredClone(state);
+      s.players[0]!.research.nav = level;
+      s.map[target]!.planet = planet;
+      return scoreAction(evalCtx(s, 0, EVAL_OVERRIDES), { type: 'research', track: 'nav' });
+    };
+    expect(scoreWithTarget(0, 'terra') - scoreWithTarget(0, 'empty')).toBe(0);
+    expect(scoreWithTarget(1, 'terra') - scoreWithTarget(1, 'empty')).toBeGreaterThan(0);
+  });
+
   it('只有 L2/L4 增加可及星球价值，L1/L3 不虚构射程', () => {
     for (const [currentLevel, targetDistance, expected, navNonRangeMult] of [
       [0, 2, 0, 0], [1, 2, 3, 0], [2, 3, 0, 0], [3, 3, 3, 0],
@@ -3027,6 +3267,19 @@ describe('联邦标记的建设出口', () => {
       .toBeCloseTo(marginalGain, 6);
     p.resources.ore = 6;
     expect(scoreAction(evalCtx(state, 0, tune), fed5)).toBeGreaterThan(scoreAction(evalCtx(state, 0, tune), fed4!));
+    // 联邦前已付得起所有升级，但第一枚绿面让拿板升级有了全新的导航五级落点。
+    const rich = structuredClone(state);
+    rich.players[0]!.research.nav = 4;
+    rich.players[0]!.resources = { ore: 6, credits: 6, knowledge: 0, qic: 1 };
+    rich.players[0]!.federationTokens = [];
+    const hasNavUpgrade = (s: GameState) => enumerateActions(s, 0)
+      .some(a => a.type === 'upgrade' && a.research === 'nav' && a.lostPlanetHex !== undefined);
+    expect(hasNavUpgrade(rich)).toBe(false);
+    const withTicket = applyAction(rich, fed4!);
+    withTicket.turnHold = null;
+    withTicket.currentPlayerIdx = 0;
+    expect(hasNavUpgrade(withTicket)).toBe(true);
+    expect(scoreAction(evalCtx(rich, 0, tune), fed4!)).toBe(scoreAction(evalCtx(rich, 0), fed4!));
   });
 
   it('fed4 只计算前四轮新矿的净增益，已有矿与 fed5 不额外加值', () => {
@@ -3352,6 +3605,33 @@ describe('升级位置的扩张空间', () => {
 
 
 describe('TS 后续实验室的真实局面', () => {
+  it.each([false, true])('后续升级与完整合法枚举和逐手结算一致（跨轮收入 %s）', (followUpNextRound) => {
+    const state = lfState(11);
+    state.phase = 'action';
+    state.setupStage = null;
+    state.setupQueue = [];
+    state.currentPlayerIdx = 0;
+    state.round = 1;
+    const source = (Object.keys(state.map) as HexKey[]).find(hex => state.map[hex]!.planet === 'terra')!;
+    state.map[source]!.building = { type: 'mine', player: 0 };
+    state.players[0]!.buildings.mine--;
+    state.players[0]!.resources = { ore: 15, credits: 30, knowledge: 0, qic: 0 };
+    const ctx = evalCtx(state, 0, { upgrade: { followUpNextRound } });
+    const action: Action = { type: 'upgrade', hex: source, to: 'ts' };
+    const initial = stableStringify(state);
+    const { before, actions } = upgradeOptionsAfter(ctx, action)!;
+    expect(before.round).toBe(followUpNextRound ? 2 : 1);
+    const expected = enumerateActions(before, 0).filter(a => a.type === 'upgrade' && (a.to === 'lab' || a.to === 'pi'));
+    expect(actions).toEqual(expected);
+    expect(new Set(expected.map(a => a.type === 'upgrade' && a.to))).toEqual(new Set(['lab', 'pi']));
+    const full = upgradeContinuations(ctx, action);
+    expect(full.map(c => c.action)).toEqual(expected);
+    for (const continuation of full) {
+      expect(continuation.state).toEqual(applyAction(before, continuation.action));
+    }
+    expect(stableStringify(state)).toBe(initial);
+  });
+
   it('开启后使用升完实验室的叶估值，默认保持原前瞻', () => {
     const state = lfState(11);
     state.phase = 'action';
@@ -3627,6 +3907,74 @@ describe('资源行动后的真实新升级', () => {
   });
 
 
+});
+
+describe('船上资源行动后的真实新升级与购片', () => {
+  function stateWithRebellion(resources: { ore: number; credits: number; knowledge: number; qic: number }): GameState {
+    const state = newGame({ playerCount: 4, seed: 11, factions: ['terrans', 'xenos', 'geodens', 'itars'], lostFleet: true });
+    state.phase = 'action';
+    state.setupStage = null;
+    state.setupQueue = [];
+    state.currentPlayerIdx = 0;
+    state.round = 2;
+    for (const hex of Object.values(state.map)) {
+      delete hex.building;
+      hex.federations = [];
+    }
+    const source = (Object.keys(state.map) as HexKey[]).find((hex) => state.map[hex]!.ship === undefined)!;
+    state.map[source]!.planet = 'terra';
+    state.map[source]!.building = { type: 'mine', player: 0 };
+    const p = state.players[0]!;
+    p.buildings.mine = 7;
+    p.resources = resources;
+    p.shuttles = [{ ship: 'rebellion', slot: 0 }];
+    p.exploredShips = ['rebellion'];
+    const rebellion = state.board.ships.find((s) => s.id === 'rebellion')!;
+    rebellion.shuttleSlots = [0, null, null, null];
+    return state;
+  }
+
+  it('ship-2c1q 只评价新解锁的升级与叛乱号购片，默认关闭或已合法时不重复计值', () => {
+    const action: Action = { type: 'ship-action', ship: 'rebellion', action: 'ship-2c1q' };
+    const off = { lookahead: { alpha: 0, shipGainFollowUpMult: 0 } } as const;
+    const tune = { lookahead: { alpha: 0, shipGainFollowUpMult: 1 } } as const;
+
+    const upgState = stateWithRebellion({ ore: 2, credits: 4, knowledge: 2, qic: 0 });
+    expect(enumerateActions(upgState, 0).some((a) => a.type === 'upgrade')).toBe(false);
+    const offUpgCtx = evalCtx(upgState, 0, off);
+    expect(bestResourceUpgradeFollowUp(offUpgCtx, action, applyAction(upgState, action), off)).toBeNull();
+    const upgCtx = evalCtx(upgState, 0, tune);
+    const upgFollow = bestResourceUpgradeFollowUp(upgCtx, action, applyAction(upgState, action), tune);
+    expect(upgFollow).not.toBeNull();
+    expect(upgFollow!.action.to).toBe('ts');
+    expect(chooseWithLookahead(upgCtx, scoredActions(upgCtx, [action]), tune).value).toBe(upgFollow!.value);
+
+    const richUpg = structuredClone(upgState);
+    richUpg.players[0]!.resources.credits = 6;
+    const richUpgCtx = evalCtx(richUpg, 0, tune);
+    expect(enumerateActions(richUpg, 0).some((a) => a.type === 'upgrade')).toBe(true);
+    expect(bestResourceUpgradeFollowUp(richUpgCtx, action, applyAction(richUpg, action), tune)).toBeNull();
+
+    const techState = stateWithRebellion({ ore: 0, credits: 0, knowledge: 2, qic: 2 });
+    expect(enumerateActions(techState, 0).some((a) => a.type === 'ship-action' && a.action === 'ship-tech-tile')).toBe(false);
+    const offTechCtx = evalCtx(techState, 0, off);
+    expect(bestShipGainTechFollowUp(offTechCtx, action, applyAction(techState, action), off)).toBeNull();
+    const techCtx = evalCtx(techState, 0, tune);
+    const techFollow = bestShipGainTechFollowUp(techCtx, action, applyAction(techState, action), tune);
+    expect(techFollow).not.toBeNull();
+    expect(techFollow!.action.action).toBe('ship-tech-tile');
+    expect(techFollow!.state.pending === null || techFollow!.state.pending.kind !== 'gain-tech-tile').toBe(true);
+    expect(techFollow!.state.players[0]!.resources.qic).toBe(0);
+    expect(chooseWithLookahead(techCtx, scoredActions(techCtx, [action]), tune).value).toBe(techFollow!.value);
+
+    const richTech = structuredClone(techState);
+    richTech.players[0]!.resources.qic = 3;
+    const richTechCtx = evalCtx(richTech, 0, tune);
+    expect(enumerateActions(richTech, 0).some((a) => a.type === 'ship-action' && a.action === 'ship-tech-tile')).toBe(true);
+    expect(bestShipGainTechFollowUp(richTechCtx, action, applyAction(richTech, action), tune)).toBeNull();
+
+    expect(EVAL_OVERRIDES.lookahead?.shipGainFollowUpMult).toBe(1);
+  });
 });
 
 
@@ -4363,6 +4711,37 @@ describe('特殊联邦电力', () => {
   });
 });
 
+
+describe('起始建筑到舰队的补程费', () => {
+  it.each([
+    { playerCount: 4 as const, first: 4 / 3, second: 1 / 3 },
+    { playerCount: 2 as const, first: 1 / 2, second: 0 },
+  ])('$playerCount 人局从所有已有建筑计算距离，并按穿梭机数量取最近的船', ({ playerCount, first, second }) => {
+    let state = newGame({
+      playerCount, seed: 7, lostFleet: true,
+      factions: playerCount === 2 ? ['terrans', 'xenos'] : ['terrans', 'xenos', 'firaks', 'geodens'],
+    });
+    const sites: HexKey[] = ['1,0', '3,0', '7,0', '11,0'];
+    state.map = {
+      '0,0': { planet: 'terra', sector: '1', deepSpace: false, federations: [] },
+      '6,0': { planet: 'terra', sector: '2', deepSpace: false, federations: [] },
+    };
+    for (const [index, ship] of state.board.ships.entries()) {
+      ship.hex = sites[index]!;
+      state.map[ship.hex] = { planet: 'empty', sector: 'interspace', deepSpace: false, federations: [], ship: ship.id };
+    }
+    const action: Action = { type: 'place-initial-mine', hex: '0,0' };
+    const checkFee = (expected: number) => {
+      const off = evalCtx(state, 0, { setup: { fleetRangeCost: false } });
+      const on = evalCtx(state, 0, { setup: { fleetRangeCost: true } });
+      expect(scoreAction(on, action) - scoreAction(off, action)).toBeCloseTo(-expected * on.cfg.resources.qic);
+    };
+    checkFee(first);
+    state = structuredClone(state);
+    state.map['6,0']!.building = { player: 0, type: 'mine' };
+    checkFee(second);
+  });
+});
 
 describe('开局区域联邦潜力', () => {
   it('优先可直接连接的两个殖民目标，不奖励卫星不可达的远星', () => {

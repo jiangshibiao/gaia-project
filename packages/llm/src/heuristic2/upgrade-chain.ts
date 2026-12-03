@@ -1,13 +1,24 @@
 import {
   applyAction,
   applyGain,
-  enumerateActions,
+  enumerateUpgrade,
   gainPowerTokensToBowl3,
   type Action,
   type GameState,
+  type PlayerIndex,
 } from '@gaia/engine';
 import type { EvalCtx } from './context.js';
 import { totalIncome } from './values.js';
+
+/** 只比较本人的建设费用。对手的充能响应不改变本座库存。 */
+export function afterOwnAction(state: GameState, seat: PlayerIndex, action: Action): GameState | null {
+  const next = applyAction(state, action, { assumeLegal: true });
+  if (next.phase !== 'action' || next.round !== state.round || (next.pending && next.pending.kind !== 'charge')) return null;
+  next.pending = null;
+  next.turnHold = null;
+  next.currentPlayerIdx = seat;
+  return next;
+}
 
 export interface UpgradeContinuation {
   before: GameState;
@@ -15,19 +26,19 @@ export interface UpgradeContinuation {
   state: GameState;
 }
 
-/** 只展开建设行动后的实验室/PI；可选地先结算一次轮首收入，不递归展开后续行动。 */
-export function upgradeContinuations(
+/** 枚举建设后可支付的实验室和研究所升级。启用跨轮估价时先结算一次收入。 */
+export function upgradeOptionsAfter(
   ctx: EvalCtx,
   action: Action,
   applied?: GameState,
-): UpgradeContinuation[] {
+): { before: GameState; actions: Action[] } | null {
   let next: GameState;
   try {
     next = applied ?? applyAction(ctx.state, action, { assumeLegal: true });
   } catch {
-    return [];
+    return null;
   }
-  if (next.phase !== 'action') return [];
+  if (next.phase !== 'action') return null;
   if (ctx.cfg.upgrade.followUpNextRound && next.round < 6) {
     next.round++;
     applyGain(next, ctx.seat, totalIncome(next, next.players[ctx.seat]!));
@@ -38,11 +49,21 @@ export function upgradeContinuations(
   next.turnHold = null;
   next.currentPlayerIdx = ctx.seat;
   next.passedPlayers = next.passedPlayers.filter((player) => player !== ctx.seat);
+  const actions = enumerateUpgrade(next, ctx.seat).filter(
+    candidate => candidate.type === 'upgrade' && (candidate.to === 'lab' || candidate.to === 'pi'),
+  );
+  return { before: next, actions };
+}
+
+/** 为使用局面估值的调用方结算每个后续升级。 */
+export function upgradeContinuations(ctx: EvalCtx, action: Action, applied?: GameState): UpgradeContinuation[] {
+  const options = upgradeOptionsAfter(ctx, action, applied);
+  if (options === null) return [];
+  const { before, actions } = options;
   const out: UpgradeContinuation[] = [];
-  for (const candidate of enumerateActions(next, ctx.seat)) {
-    if (candidate.type !== 'upgrade' || (candidate.to !== 'lab' && candidate.to !== 'pi')) continue;
+  for (const candidate of actions) {
     try {
-      out.push({ before: next, action: candidate, state: applyAction(next, candidate, { assumeLegal: true }) });
+      out.push({ before, action: candidate, state: applyAction(before, candidate, { assumeLegal: true }) });
     } catch {
       // 跳过无法真实结算的后续载荷。
     }

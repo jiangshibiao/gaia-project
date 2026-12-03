@@ -12,17 +12,54 @@
  * 很大——LF 里 Terrans 公认底层、Ivits/Xenos/Bescods/Firaks 上升）。
  * 数值是 0-10 的相对强度（BGG 高手段位出价与 LF 锦标赛后讨论的经验值）。
  */
-import { FINAL_SCORING, ROUND_SCORING } from '@gaia/engine';
+import { applyAction, FINAL_SCORING, MAX_CREDITS, MAX_KNOWLEDGE, MAX_ORE, ROUND_SCORING } from '@gaia/engine';
 import type {
   Action,
   FactionId,
   FinalCondition,
   GameState,
+  Resources,
   ResearchTrack,
   RoundScoringTrigger,
 } from '@gaia/engine';
 import type { Cfg, DeepPartial, Variant } from './cfg.js';
 import type { EvalCtx } from './context.js';
+
+/** 兑换和直接结束都会把同样的盖亚魔豆送回 II 区。 */
+export function terransGaiaIncomeOptions(stock: Resources, legal: Action[]): Action[] {
+  const income = legal.filter(action => {
+    if (action.type !== 'free-conversion') return false;
+    switch (action.conversion) {
+      case 'terrans-gaia-c': return stock.credits < MAX_CREDITS;
+      case 'terrans-gaia-o': return stock.ore < MAX_ORE;
+      case 'terrans-gaia-k': return stock.knowledge < MAX_KNOWLEDGE;
+      case 'terrans-gaia-q': return true;
+      default: return false;
+    }
+  });
+  if (income.length) return income;
+  const done = legal.find(action => action.type === 'terrans-gaia-done');
+  return done ? [done] : legal;
+}
+
+/** 八枚附加矿都不能升级，前五轮保留一枚可继续参与建造的矿。 */
+export function preserveLantidsMine(ctx: EvalCtx, legal: Action[]): Action[] {
+  const { state, seat, me } = ctx;
+  if (me.faction !== 'lantids' || !state.config.lostFleet || state.phase !== 'action' || state.round >= 6 ||
+      (state.pending?.kind !== 'free-mine' && (state.pending !== null || state.turnHold !== null)) || me.buildings.mine !== 1 ||
+      Object.values(state.map).filter(hex => hex.additionalMine === seat).length !== 7) return legal;
+
+  const options = legal.filter(action => {
+    const hex = action.type === 'build-mine' || action.type === 'free-mine' ? action.hex : 'payload' in action ? action.payload?.hex : undefined;
+    if (hex == null) return true;
+    const target = state.map[hex];
+    if (!target || target.additionalMine !== undefined || (!target.building && target.planet !== 'lost')) return true;
+    // 在已殖民的星球上，合法的建矿和免费建矿选择都是附加矿，包括对手的失落星球。
+    if (action.type === 'build-mine' || action.type === 'free-mine') return false;
+    return applyAction(state, action, { assumeLegal: true }).map[hex]?.additionalMine !== seat;
+  });
+  return options.length ? options : legal;
+}
 
 /** 种族只允许异化特殊行动权重；资源单价、VP、研究与终局计分一律走全局主干。 */
 export interface FactionActionCfg {

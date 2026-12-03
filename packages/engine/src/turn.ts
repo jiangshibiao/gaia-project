@@ -60,8 +60,8 @@ export function activateNextIncomePending(state: GameState): void {
   state.pending = { kind: 'income-order', player: next.player, tokens: next.tokens, charge: next.charge };
 }
 
-/** 收入"加完 token 还能全部推至 III 区（转满）"判定：转满则任意顺序结果一致，无需玩家决策。 */
-function incomeCanFullyCharge(p: PlayerState, tokens: number, charge: number): boolean {
+/** 判断先拿新豆再充能，是否能把全部在外的豆推入 III 区。 */
+export function incomeCanFullyCharge(p: PlayerState, tokens: number, charge: number): boolean {
   const pw = p.power;
   const capacity =
     2 * (pw.bowl1 + tokens + (pw.brainstone === 'bowl1' ? 1 : 0)) +
@@ -72,7 +72,8 @@ function incomeCanFullyCharge(p: PlayerState, tokens: number, charge: number): b
 /**
  * 收入充能顺序是否需要玩家决策：同时含 token 与充能、充能会碰到 II 区
  * （charge > I 区 token 数；I→II 优先下充能先清 I 区，charge ≤ I 区时新 token
- * 与 II 区旧 token 的命运与顺序无关）且加完 token 也无法转满（转满则任意顺序一致）。
+ * 与 II 区旧 token 的命运与顺序无关）且加完 token 也无法转满。能充满时自动先拿豆；
+ * 此时若先充能，后拿的新豆会留在 I 区。
  * 注：比较基准必须是 I 区而非 II 区——I→II 优先下链底在 I 区，tokens-first
  * 的新豆必被卷进链底（charge > I 区时两序不同，如 I0/II4/tokens1/charge4
  * → (0,2,3) vs (1,0,4)）。

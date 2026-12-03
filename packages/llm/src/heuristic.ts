@@ -738,6 +738,8 @@ export function scoreAction(state: GameState, seat: PlayerIndex, action: Action)
       return scoreFreeConversion(state, seat, action);
     case 'burn':
       return -0.3; // 2 个 II 区 token 换 1 个 III 区 pw：净亏，仅急需时值得
+    case 'brainstone-charge':
+      return action.destination === 'bowl3' ? 3 : action.destination === 'bowl2' ? 2 : 1;
     case 'charge': {
       const pending = state.pending;
       if (pending?.kind === 'charge') {
@@ -776,7 +778,7 @@ export function scoreAction(state: GameState, seat: PlayerIndex, action: Action)
       return scoreBuildMine(state, seat, action.hex) + t.ore + t.credits + t.qic * RESOURCE_VALUE.qic;
     }
     case 'income-order':
-      // tokens-first 通常 III 区更多（新 token 参与充能），微优
+      // 静态分略偏好让新豆参与充能。
       return action.order === 'tokens-first' ? 0.2 : 0;
     case 'confirm-turn':
       return 0;

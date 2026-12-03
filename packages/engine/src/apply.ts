@@ -1,16 +1,17 @@
 /**
  * 行动应用框架：合法性校验（规范化后与 enumerateActions 输出 stableStringify
- * 比对）→ structuredClone → 分派到 actions/ 各模块 → setup 空枚举跳过 /
+ * 比对）→ cloneState → 分派到 actions/ 各模块 → setup 空枚举跳过 /
  * 第 1 轮开始结算 / 回合推进。
  */
 import { IllegalActionError } from './errors.js';
 import type { Action, GameState, PlayerIndex } from './types.js';
+import { cloneState } from './clone.js';
 import { stableStringify } from './serialize.js';
 import { advanceSetup } from './setup.js';
 import { enumerateActions } from './enumerate.js';
 import { applyPlaceInitialMine, applyChooseBooster } from './actions/setup-placement.js';
 import { applyFreeConversion, applyBurn } from './actions/free.js';
-import { applyChargeResponse } from './actions/charge.js';
+import { applyBrainstoneCharge, applyChargeResponse } from './actions/charge.js';
 import { applyBuildMine } from './actions/mine.js';
 import { applyResearch } from './actions/research.js';
 import { applyPass } from './actions/pass.js';
@@ -48,6 +49,7 @@ const MAIN_ACTION_TYPES: ReadonlySet<string> = new Set([
 /** 响应行动：pending 清空时推进回合（主行动产生的邀约/决策已全员响应完毕）。
  * choose-tinkering 不在此列——它是轮首决策（盖亚阶段串联），不是主行动的后续。 */
 const RESPONSE_ACTION_TYPES: ReadonlySet<string> = new Set([
+  'brainstone-charge',
   'charge',
   'decline-charge',
   'gain-tech-tile',
@@ -85,7 +87,7 @@ export function settleIncomeSkips(state: GameState, actionType: string): GameSta
   if (actionType === 'income-order' || state.pending?.kind !== 'income-order') {
     return state;
   }
-  const out = structuredClone(state);
+  const out = cloneState(state);
   while (out.pending?.kind === 'income-order') {
     const pd = out.pending;
     const p = out.players[pd.player]!;
@@ -107,7 +109,7 @@ export function settleTurnHoldSkips(state: GameState, action: Action): GameState
     action.type === 'confirm-turn' ||
     ((action.type === 'free-conversion' || action.type === 'burn') && (action.actor ?? holder) === holder);
   if (byHolder) return state;
-  const out = structuredClone(state);
+  const out = cloneState(state);
   out.turnHold = null;
   return out;
 }
@@ -115,6 +117,8 @@ export function settleTurnHoldSkips(state: GameState, action: Action): GameState
 /** 行动的行为人（用于合法性校验时选择枚举视角）。 */
 function actorOf(state: GameState, action: Action): PlayerIndex {
   switch (action.type) {
+    case 'brainstone-charge':
+      return state.pending?.kind === 'brainstone-charge' ? state.pending.player : -1;
     case 'charge':
     case 'decline-charge':
       return state.pending?.kind === 'charge' ? (state.pending.queue[0]?.player ?? -1) : -1;
@@ -153,6 +157,9 @@ function actorOf(state: GameState, action: Action): PlayerIndex {
 /** 分派到 actions/ 各模块（原地修改已克隆的 state）。 */
 function dispatch(state: GameState, action: Action, opts?: ApplyOptions): void {
   switch (action.type) {
+    case 'brainstone-charge':
+      applyBrainstoneCharge(state, action.destination);
+      return;
     case 'place-initial-mine':
       applyPlaceInitialMine(state, action.hex);
       return;
@@ -169,10 +176,8 @@ function dispatch(state: GameState, action: Action, opts?: ApplyOptions): void {
       applyBurn(state, action.actor ?? state.turnHold ?? state.currentPlayerIdx);
       return;
     case 'charge':
-      applyChargeResponse(state, true, action.amount);
-      return;
     case 'decline-charge':
-      applyChargeResponse(state, false);
+      applyChargeResponse(state, action);
       return;
     case 'build-mine':
       applyBuildMine(state, state.currentPlayerIdx, action.hex);
@@ -265,7 +270,7 @@ export function applyAction(state: GameState, action: Action, opts?: ApplyOption
     }
   }
 
-  const next = structuredClone(settled);
+  const next = cloneState(settled);
   const phaseBefore = next.phase;
   dispatch(next, action, opts);
   const out = settleSetupSkips(next);

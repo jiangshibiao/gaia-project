@@ -8,9 +8,11 @@
 import type { GameState, HexState, PlayerIndex, PlayerState } from './types.js';
 import type { HexKey } from './hex.js';
 import { hexDistance, parseHexKey } from './hex.js';
-import { colonizedHexes, playerBuildings } from './map.js';
+import { colonizedHexes, mapKeys } from './map.js';
 import { FINAL_RANK_VP, FINAL_SCORING, type FinalCondition } from './data/scoring.js';
 import { BUILDING_POWER_VALUE } from './data/prices.js';
+import { BOOSTERS } from './data/boosters.js';
+import { ADV_TECH_TILES } from './data/techs.js';
 import { addVp, burnPower, MAX_CREDITS, MAX_ORE, spendablePower } from './state.js';
 import type { CountUnit } from './data/rewards.js';
 
@@ -24,24 +26,11 @@ export function finalResourceVp(p: PlayerState): number {
   return Math.floor((ore + credits + after.resources.knowledge) / 3);
 }
 
-/** 地图上满足条件的己方 hex（own building / lantids 附加矿 / Lost Planet 卫星）。 */
-function ownHexes(state: GameState, idx: PlayerIndex): [HexKey, HexState][] {
-  const out: [HexKey, HexState][] = [];
-  for (const [key, hex] of Object.entries(state.map) as [HexKey, HexState][]) {
-    if (hex.building !== undefined && hex.building.player === idx) {
-      out.push([key, hex]);
-    }
-  }
-  return out;
-}
-
-/** Lantids 附加矿数。 */
-function additionalMines(state: GameState, idx: PlayerIndex): number {
+function buildingsOfType(state: GameState, idx: PlayerIndex, type: NonNullable<HexState['building']>['type']): number {
   let n = 0;
-  for (const hex of Object.values(state.map)) {
-    if (hex.additionalMine === idx) {
-      n += 1;
-    }
+  for (const key of mapKeys(state.map)) {
+    const b = state.map[key]!.building;
+    if (b !== undefined && b.player === idx && b.type === type) n++;
   }
   return n;
 }
@@ -49,22 +38,22 @@ function additionalMines(state: GameState, idx: PlayerIndex): number {
 /** 已殖民的 Gaia 星球数（己方有建筑的 gaia hex；Lantids 附加矿不计）。 */
 function colonizedGaiaPlanets(state: GameState, idx: PlayerIndex): number {
   let n = 0;
-  for (const hex of Object.values(state.map)) {
-    if (hex.planet === 'gaia' && hex.building !== undefined && hex.building.player === idx) {
-      n += 1;
-    }
+  for (const key of mapKeys(state.map)) {
+    const hex = state.map[key]!;
+    if (hex.planet === 'gaia' && hex.building !== undefined && hex.building.player === idx) n++;
   }
   return n;
 }
 
-/** 已殖民的小行星数。 */
-function colonizedAsteroids(state: GameState, idx: PlayerIndex): number {
+/** 已殖民的小行星数（含圣器小行星矿）。 */
+function colonizedAsteroidsWithArtifacts(state: GameState, idx: PlayerIndex): number {
+  const p = state.players[idx]!;
   let n = 0;
-  for (const hex of Object.values(state.map)) {
-    if (hex.planet === 'asteroid' && hex.building !== undefined && hex.building.player === idx) {
-      n += 1;
-    }
+  for (const key of mapKeys(state.map)) {
+    const hex = state.map[key]!;
+    if (hex.planet === 'asteroid' && hex.building !== undefined && hex.building.player === idx) n++;
   }
+  for (const a of p.artifacts) if (a.id === 'art-asteroid') n++;
   return n;
 }
 
@@ -86,7 +75,8 @@ function isColonizedBy(hex: HexState, idx: PlayerIndex): boolean {
 /** 已殖民的深空扇区数（Lost Planet 所在深空扇区也算）。 */
 function colonizedDeepSpaceSectors(state: GameState, idx: PlayerIndex): number {
   const sectors = new Set<string>();
-  for (const hex of Object.values(state.map)) {
+  for (const key of mapKeys(state.map)) {
+    const hex = state.map[key]!;
     if (hex.deepSpace && isColonizedBy(hex, idx)) {
       sectors.add(hex.sector);
     }
@@ -102,7 +92,8 @@ function colonizedDeepSpaceSectors(state: GameState, idx: PlayerIndex): number {
  */
 function colonizedSpaceSectors(state: GameState, idx: PlayerIndex): number {
   const sectors = new Set<string>();
-  for (const hex of Object.values(state.map)) {
+  for (const key of mapKeys(state.map)) {
+    const hex = state.map[key]!;
     if (!hex.deepSpace && hex.sector !== 'interspace' && isColonizedBy(hex, idx)) {
       sectors.add(hex.sector);
     }
@@ -113,24 +104,31 @@ function colonizedSpaceSectors(state: GameState, idx: PlayerIndex): number {
 /** 计数单位（助推器 passVp / 高级板 once/pass / qic 行动等共用）。 */
 export function countUnits(state: GameState, idx: PlayerIndex, unit: CountUnit): number {
   const p = state.players[idx]!;
-  const buildingsOf = (type: string): number =>
-    playerBuildings(state.map, idx).filter((b) => b.building.type === type).length;
   switch (unit) {
-    case 'mine':
+    case 'mine': {
       // Lost Planet 的矿计入（规则书 Appendix IV booster6 "including the Lost Planet"）；
       // art-asteroid/art-proto 视作无扇区 asteroid/proto 上的一个矿（不实际放置）。
-      return (
-        buildingsOf('mine') +
-        additionalMines(state, idx) +
-        (p.lostPlanetPlaced ? 1 : 0) +
-        p.artifacts.filter((a) => a.id === 'art-asteroid' || a.id === 'art-proto').length
-      );
+      let n = p.lostPlanetPlaced ? 1 : 0;
+      for (const key of mapKeys(state.map)) {
+        const hex = state.map[key]!;
+        if (hex.additionalMine === idx) n++;
+        if (hex.building !== undefined && hex.building.player === idx && hex.building.type === 'mine') n++;
+      }
+      for (const a of p.artifacts) if (a.id === 'art-asteroid' || a.id === 'art-proto') n++;
+      return n;
+    }
     case 'ts':
-      return buildingsOf('ts');
+      return buildingsOfType(state, idx, 'ts');
     case 'lab':
-      return buildingsOf('lab');
-    case 'pi-academy':
-      return buildingsOf('pi') + buildingsOf('ac1') + buildingsOf('ac2');
+      return buildingsOfType(state, idx, 'lab');
+    case 'pi-academy': {
+      let n = 0;
+      for (const key of mapKeys(state.map)) {
+        const b = state.map[key]!.building;
+        if (b !== undefined && b.player === idx && (b.type === 'pi' || b.type === 'ac1' || b.type === 'ac2')) n++;
+      }
+      return n;
+    }
     case 'gaia-planet':
       return colonizedGaiaPlanets(state, idx);
     case 'planet-type':
@@ -147,7 +145,7 @@ export function countUnits(state: GameState, idx: PlayerIndex, unit: CountUnit):
     case 'asteroid':
       // art-asteroid 同样计作小行星上的矿（"counts for all purposes as a mine on
       // an asteroid"）；art-proto 计作原行星上的矿，不算小行星。
-      return colonizedAsteroids(state, idx) + p.artifacts.filter((a) => a.id === 'art-asteroid').length;
+      return colonizedAsteroidsWithArtifacts(state, idx);
     case 'standard-tech-tile':
       return p.techTiles.length; // 含被高级板覆盖的
   }
@@ -156,20 +154,21 @@ export function countUnits(state: GameState, idx: PlayerIndex, unit: CountUnit):
 /** PI 与最远学院的距离（LF 终局板；缺任一不得分 = 0）。 */
 function piAcademyDistance(state: GameState, idx: PlayerIndex): number {
   let piHex: HexKey | null = null;
-  const academies: HexKey[] = [];
-  for (const [key, hex] of ownHexes(state, idx)) {
-    if (hex.building?.type === 'pi') {
-      piHex = key;
-    } else if (hex.building?.type === 'ac1' || hex.building?.type === 'ac2') {
-      academies.push(key);
-    }
+  let ac1Hex: HexKey | null = null;
+  let ac2Hex: HexKey | null = null;
+  for (const key of mapKeys(state.map)) {
+    const b = state.map[key]!.building;
+    if (b === undefined || b.player !== idx) continue;
+    if (b.type === 'pi') piHex = key;
+    else if (b.type === 'ac1') ac1Hex = key;
+    else if (b.type === 'ac2') ac2Hex = key;
   }
-  if (piHex === null || academies.length === 0) {
-    return 0;
-  }
+  if (piHex === null || (ac1Hex === null && ac2Hex === null)) return 0;
   const pi = parseHexKey(piHex);
-  // PI 与最远学院的距离（参考 player.ts PlanetaryInstituteAcademyDistance 用 Math.max）。
-  return Math.max(...academies.map((a) => hexDistance(pi, parseHexKey(a))));
+  let best = 0;
+  if (ac1Hex !== null) best = Math.max(best, hexDistance(pi, parseHexKey(ac1Hex)));
+  if (ac2Hex !== null) best = Math.max(best, hexDistance(pi, parseHexKey(ac2Hex)));
+  return best;
 }
 
 /** 某玩家在某终局条件下的计数。 */
@@ -181,7 +180,8 @@ export function finalCount(state: GameState, idx: PlayerIndex, condition: FinalC
       return colonizedHexes(state.map, idx).length + (p.lostPlanetPlaced ? 1 : 0);
     case 'structure-fed': {
       let n = 0;
-      for (const hex of Object.values(state.map)) {
+      for (const key of mapKeys(state.map)) {
+        const hex = state.map[key]!;
         if (isColonizedBy(hex, idx) && hex.federations.includes(idx)) {
           n += 1;
         }
@@ -205,45 +205,53 @@ export function finalCount(state: GameState, idx: PlayerIndex, condition: FinalC
   }
 }
 
-/**
- * 终局计分（原地修改）：终局板排名 vp + 研究轨 L3/4/5 vp + 剩余资源 vp，
- * 然后 phase='game-over'、winner=最高 vp 玩家数组（平分共享）。
- */
-export function finalScoring(state: GameState): void {
-  // 1. 终局计分板
-  for (const tileId of state.board.finalScoring) {
-    const def = FINAL_SCORING[tileId];
-    const entries: { player: PlayerIndex | null; count: number }[] = state.players.map((_, i) => ({
-      player: i,
-      count: finalCount(state, i, def.condition),
-    }));
-    // 1–2 人局加中立占位（参照 reference：仅 players.length===2；本项目 1 人局同样加入）。
-    if (state.config.playerCount <= 2 && def.neutralValue !== null) {
-      entries.push({ player: null, count: def.neutralValue });
-    }
-    entries.sort((a, b) => b.count - a.count);
-    for (const e of entries) {
-      // 计数为 0 不得分（reference：BGG 官方裁定）。
-      if (e.player === null || e.count === 0) {
-        continue;
-      }
-      const first = entries.findIndex((x) => x.count === e.count);
-      const ties = entries.filter((x) => x.count === e.count).length;
-      const vp = Math.floor(
-        FINAL_RANK_VP.slice(first, first + ties).reduce((s, v) => s + v, 0) / ties,
-      );
-      addVp(state.players[e.player]!, vp);
+/** 玩家此刻 Pass 可以结算的推进片与高级科技板分数。 */
+export function roundPassVp(state: GameState, seat: PlayerIndex): number {
+  const p = state.players[seat]!;
+  const booster = p.booster === null ? undefined : BOOSTERS[p.booster].passVp;
+  let vp = booster === undefined ? 0 : countUnits(state, seat, booster.per) * booster.vp;
+  for (const tile of p.advTechTiles) {
+    const effect = ADV_TECH_TILES[tile.id].effect;
+    if (effect.kind === 'pass' && effect.per !== undefined) {
+      vp += countUnits(state, seat, effect.per) * (effect.perGain?.vp ?? 0);
     }
   }
+  return vp;
+}
 
-  // 2. 每轨 L3/L4/L5 各 +4vp（reference gainResearchVictoryPoints）
-  for (const p of state.players) {
-    for (const lvl of Object.values(p.research)) {
-      if (lvl >= 3) {
-        addVp(p, (lvl - 2) * 4);
-      }
-    }
+/** 一张终局板给各座位的 VP，含两人局中立位、零计数、并列向下取整。 */
+function finalTileAwards(state: GameState, tile: GameState['board']['finalScoring'][number]): number[] {
+  const def = FINAL_SCORING[tile];
+  const counts = state.players.map((_, i) => finalCount(state, i, def.condition));
+  const field = state.config.playerCount <= 2 && def.neutralValue !== null ? [...counts, def.neutralValue] : counts;
+  return counts.map(count => {
+    if (count === 0) return 0;
+    const better = field.filter(n => n > count).length;
+    const ties = field.filter(n => n === count).length;
+    const total = FINAL_RANK_VP.slice(better, better + ties).reduce((sum, n) => sum + n, 0);
+    return Math.floor(total / ties);
+  });
+}
+
+function finalResearchVp(player: PlayerState): number {
+  return Object.values(player.research).reduce((sum, level) => sum + 4 * Math.max(0, level - 2), 0);
+}
+
+/** 以当前版图直接结算时该座位的得分。只读，已入账的 Pass 和终局分只计一次。 */
+export function cashOutVp(state: GameState, seat: PlayerIndex): number {
+  const p = state.players[seat]!;
+  if (state.phase === 'game-over') return p.vp;
+  const pass = state.passedPlayers.includes(seat) ? 0 : roundPassVp(state, seat);
+  const ranking = state.board.finalScoring.reduce((sum, tile) => sum + finalTileAwards(state, tile)[seat]!, 0);
+  return p.vp + pass + ranking + finalResearchVp(p) + finalResourceVp(p);
+}
+
+/** 终局计分（原地修改）：排名、研究与剩余资源入账后确定胜者。 */
+export function finalScoring(state: GameState): void {
+  for (const tile of state.board.finalScoring) {
+    finalTileAwards(state, tile).forEach((vp, i) => addVp(state.players[i]!, vp));
   }
+  for (const p of state.players) addVp(p, finalResearchVp(p));
 
   // 3. 终局资源结算：转换后每 3 点 (o+c+k) +1vp。
   for (const p of state.players) {

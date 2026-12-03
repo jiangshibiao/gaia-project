@@ -18,7 +18,7 @@
  * engine 种子（可重放）。
  */
 import { randomBytes } from 'node:crypto';
-import { IllegalActionError, applyAction, enumerateActions, newGame, settleSetupSkips } from '@gaia/engine';
+import { IllegalActionError, applyAction, enumerateActions, newGame, recordedGameConfig, settleSetupSkips } from '@gaia/engine';
 import type { Action, GameConfig, GameState, PlayerIndex } from '@gaia/engine';
 import { actorOf, filterStateFor } from '@gaia/protocol';
 import type { FilteredState, RoomConfig } from '@gaia/protocol';
@@ -112,7 +112,14 @@ export class GameSession {
         playerCount: config.playerCount,
         seed: config.seed,
         config: {
-          game: config,
+          game: {
+            ...config,
+            powerTokenRules: this.gameState.config.powerTokenRules,
+            taklonsChargeRules: this.gameState.config.taklonsChargeRules,
+            federationRoutes: this.gameState.config.federationRoutes,
+            lostPlanetRules: this.gameState.config.lostPlanetRules,
+            ivitsFederationRules: this.gameState.config.ivitsFederationRules,
+          },
           // 大厅配置缺省按对局配置重建（直连 GameSession 的调用方无房间概念）
           room: opts?.roomConfig ?? {
             playerCount: config.playerCount as RoomConfig['playerCount'],
@@ -138,7 +145,7 @@ export class GameSession {
     const session = new GameSession(
       db,
       gameId,
-      game.config.game,
+      recordedGameConfig(game.config.game),
       seatRows.map((s) => ({
         seat: s.seat as PlayerIndex,
         nickname: s.nickname,

@@ -13,8 +13,10 @@
  *   双翻面（researchFlipToken 载荷；翻面池按枚扣减拿板用掉的那枚）。
  */
 import { IllegalActionError } from '../errors.js';
+import { grantActionCharge } from './charge.js';
 import type {
   AdvTechTileId,
+  BuildingType,
   ChargeOffer,
   FederationTokenId,
   FreeMineOptions,
@@ -97,7 +99,7 @@ export function advSlotAvailable(state: GameState, idx: PlayerIndex, slot: numbe
 export function enumerateTechTileChoices(
   state: GameState,
   idx: PlayerIndex,
-  opts?: { allowLevel5?: boolean; fromShips?: boolean },
+  opts?: { allowLevel5?: boolean; fromShips?: boolean; qicCost?: number; to?: BuildingType },
 ): TechTileChoice[] {
   const p = state.players[idx]!;
   const out: TechTileChoice[] = [];
@@ -110,7 +112,7 @@ export function enumerateTechTileChoices(
     const pos = techTilePositionOf(state, id);
     const tracks: readonly ResearchTrack[] = TRACK_SET.has(pos) ? [pos as ResearchTrack] : TRACKS;
     out.push({ techTile: id, research: null });
-    for (const research of legalResearchAdvances(state, idx, tracks, opts)) {
+    for (const research of legalResearchAdvances(state, idx, tracks, { ...opts, techTile: id })) {
       out.push({ techTile: id, research });
     }
   }
@@ -126,7 +128,7 @@ export function enumerateTechTileChoices(
           continue;
         }
         out.push({ techTile: tile, ship: ship.id, research: null });
-        for (const research of legalResearchAdvances(state, idx, TRACKS, opts)) {
+        for (const research of legalResearchAdvances(state, idx, TRACKS, { ...opts, techTile: tile })) {
           out.push({ techTile: tile, ship: ship.id, research });
         }
       }
@@ -151,7 +153,10 @@ export function enumerateTechTileChoices(
         // 升轨翻面池 = 全部绿面标记减去拿板用掉的那一枚（拿板+L5 双翻面场景
         // 存在，L5 推进必须照常枚举，不能简化掉）。
         const remaining = [...new Set(unflipped.filter((id, i) => !(id === flipToken && unflipped.indexOf(id) === i)))];
-        const advances = legalResearchAdvances(state, idx, TRACKS, { flipTokens: remaining });
+        const advances = legalResearchAdvances(state, idx, TRACKS, {
+          ...opts, coverTechTile, flipTokens: remaining,
+          allowLevel5: state.config.lostPlanetRules !== 'standard' || opts?.allowLevel5 !== false,
+        });
         for (const research of advances) {
           out.push({ advTechTile: tile, coverTechTile, flipToken, research });
         }
@@ -197,6 +202,8 @@ function applyOnceEffect(
 
 /** 拿板选择的结算结果。 */
 export interface TechTileChoiceResult {
+  /** 拿板升轨的主动充能，在后续决策与对手邀约之前结算。 */
+  charge: number;
   /** 研究推进产生的充能邀约（nav L5 Lost Planet）。 */
   offers: ChargeOffer[];
   /** 板带来的一次性免费建矿（techlf1），调用方转成 pending free-mine。 */
@@ -212,17 +219,16 @@ export function settlePendingAfter(
   state: GameState,
   idx: PlayerIndex,
   offers: ChargeOffer[],
-  effect?: { freeMine?: FreeMineOptions | null; gainTechTileFromShips?: boolean },
+  effect?: { freeMine?: FreeMineOptions | null; gainTechTileFromShips?: boolean; charge?: number },
 ): void {
   if (effect?.freeMine != null) {
     state.pending = { kind: 'free-mine', player: idx, opts: effect.freeMine, thenCharge: offers };
-    return;
-  }
-  if (effect?.gainTechTileFromShips !== undefined) {
+  } else if (effect?.gainTechTileFromShips !== undefined) {
     state.pending = { kind: 'gain-tech-tile', player: idx, fromShips: effect.gainTechTileFromShips, thenCharge: offers };
-    return;
+  } else {
+    state.pending = offers.length > 0 ? { kind: 'charge', queue: offers } : null;
   }
-  state.pending = offers.length > 0 ? { kind: 'charge', queue: offers } : null;
+  grantActionCharge(state, idx, effect?.charge ?? 0);
 }
 
 /**
@@ -283,8 +289,8 @@ export function applyTechTileChoice(state: GameState, idx: PlayerIndex, choice: 
   } else {
     throw new IllegalActionError('no-tech-tile', '拿板选择为空');
   }
-  const offers = choice.research !== null && choice.research !== undefined
+  const research = choice.research !== null && choice.research !== undefined
     ? advanceResearchLevel(state, idx, choice.research)
-    : [];
-  return { offers, freeMine };
+    : { offers: [], charge: 0 };
+  return { ...research, freeMine };
 }

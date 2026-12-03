@@ -4,10 +4,8 @@
  */
 import { IllegalActionError } from '../errors.js';
 import type { Action, BoosterId, GameState, PlayerIndex } from '../types.js';
-import { BOOSTERS } from '../data/boosters.js';
 import { addVp, player } from '../state.js';
-import { onPass } from '../triggers.js';
-import { countUnits } from '../score.js';
+import { roundPassVp } from '../score.js';
 
 /** 枚举 pass 行动（第 6 轮只有 null；其余轮每块可用助推器一个）。 */
 export function enumeratePass(state: GameState, _idx: PlayerIndex): Action[] {
@@ -22,15 +20,7 @@ export function applyPass(state: GameState, idx: PlayerIndex, booster: BoosterId
   const p = player(state, idx);
   const old = p.booster;
 
-  // pass VP 结算（还回旧 booster 前按场上建筑数计）。
-  if (old !== null) {
-    const def = BOOSTERS[old];
-    if (def.passVp !== undefined) {
-      addVp(p, countUnits(state, idx, def.passVp.per) * def.passVp.vp);
-    }
-  }
-  // 高级科技板 pass 触发（注册点；本轮高级板不可获得）。
-  onPass(state, idx);
+  addVp(p, roundPassVp(state, idx));
 
   // 拿新 booster（先拿后还：不能续用同款——旧 booster 此时不在供应中）。
   if (booster !== null) {

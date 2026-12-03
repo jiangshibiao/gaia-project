@@ -11,6 +11,7 @@
 import {
   applyAction,
   applyGain,
+  cloneState,
   ADV_TECH_TILES,
   BOARD_ACTIONS,
   BOOSTERS,
@@ -22,7 +23,8 @@ import {
   enumerateBoardActions,
   enumerateShipActions,
   enumerateFederationShapes,
-  lostPlanetCandidates,
+  lostPlanetAccess,
+  nearbyFederationAdditions,
   FACTIONS,
   FEDERATION_MIN_POWER,
   FEDERATION_TOKENS,
@@ -34,16 +36,22 @@ import {
   SHIP_ACTIONS,
   TECH_TILES,
   buildingPowerValue,
+  incomeCanFullyCharge,
+  previewPassiveCharge,
   colonizedHexes,
   countUnits,
   finalCount,
+  finalResourceVp,
   gainResources,
   gainPowerTokensToBowl3,
   federationPvOf,
   hexesWithin,
+  hexesWithinTwo,
   mapNeighbors,
   minDistanceToAny,
   rangeOf,
+  spendablePower,
+  shuttlesPerPlayer,
   stableStringify,
   terraformStepsFor,
   upgradeCost,
@@ -65,9 +73,11 @@ import {
   type SpecialActionId,
   type TechTileId,
   type TinkeringTileId,
+  powerTokensInCycle,
 } from '@gaia/engine';
 import { evalCtx, type EvalCtx } from './context.js';
-import { upgradeContinuations } from './upgrade-chain.js';
+import { lostPlanetFees } from './research-budget.js';
+import { upgradeOptionsAfter } from './upgrade-chain.js';
 import { federationComponentShapes, federationPowerThreshold, federationSatelliteDistance, fewestFederationSatellites } from './federation-connectivity.js';
 export { fewestFederationSatellites } from './federation-connectivity.js';
 import {
@@ -240,7 +250,7 @@ function chargeNetValue(ctx: EvalCtx, pv: number): number {
 /** 建矿位置的未来充能机会；可按对手玩家去重，并进一步按最高建筑净收益估值。 */
 export function leechOfferValue(ctx: EvalCtx, hexKey: HexKey): number {
   if (ctx.cfg.mine.leechPerPlayer) {
-    const near = hexesWithin(ctx.state.map, hexKey, 2);
+    const near = hexesWithinTwo(ctx.state.map, hexKey);
     if (!ctx.cfg.mine.leechPerPlayerNet) {
       const opponents = new Set<PlayerIndex>();
       for (const h of near) {
@@ -256,7 +266,7 @@ export function leechOfferValue(ctx: EvalCtx, hexKey: HexKey): number {
     return value;
   }
   let sources = 0;
-  for (const h of hexesWithin(ctx.state.map, hexKey, 2)) {
+  for (const h of hexesWithinTwo(ctx.state.map, hexKey)) {
     sources += opponentChargeOwners(ctx.state, ctx.seat, ctx.state.map[h]!).length;
   }
   return sources * ctx.cfg.mine.leechPull * ctx.cfg.phase[ctx.phase].chargeMult;
@@ -266,7 +276,7 @@ export function leechOfferValue(ctx: EvalCtx, hexKey: HexKey): number {
 function chargePenalty(ctx: EvalCtx, hexKey: HexKey): number {
   const { state, seat } = ctx;
   let penalty = 0;
-  const near = hexesWithin(state.map, hexKey, 2);
+  const near = hexesWithinTwo(state.map, hexKey);
   for (const j of state.players.map((_, i) => i)) {
     if (j === seat) continue;
     penalty += chargeNetValue(ctx, opponentMaxPv(state, seat, j, near));
@@ -290,7 +300,7 @@ function upgradeChargeOfferPenalty(ctx: EvalCtx, source: Action, hexKey: HexKey)
  *  已入联邦的格子不计入；普通族邻格也排除，Ivits 邻格仍可用于扩展。 */
 function nearbyGroupPv(ctx: EvalCtx, hexKey: HexKey, extraPv: number): number {
   let pv = extraPv;
-  for (const h of hexesWithin(ctx.state.map, hexKey, 2)) {
+  for (const h of hexesWithinTwo(ctx.state.map, hexKey)) {
     const hex = ctx.state.map[h]!;
     if (hex.federations.includes(ctx.seat)) continue;
     let nearFed = false;
@@ -693,7 +703,7 @@ export function mineBaseValue(ctx: EvalCtx): number {
 function tsDiscountSetupValue(ctx: EvalCtx, hexKey: HexKey, kind: MineEstimate['kind']): number {
   const mult = ctx.cfg.mine.tsDiscountMult;
   if (mult === 0 || kind === 'lantids' || ctx.me.buildings.ts === 0) return 0;
-  const next = structuredClone(ctx.state);
+  const next = cloneState(ctx.state);
   next.map[hexKey]!.building = { type: 'mine', player: ctx.seat };
   const saved = BUILDING_COST.ts.credits - upgradeCost(next, ctx.seat, hexKey, 'ts').credits;
   return saved * mult * Math.min(1, ctx.roundsLeft / 3);
@@ -729,7 +739,7 @@ function scoreBuildMine(
   const extraPv = ctx.me.faction === 'bescods' && ctx.me.buildings.pi === 0 && t.planet === 'titanium' ? 2 : 1;
   s += federationPlacementValue(ctx, hexKey, extraPv);
   if (ctx.cfg.federation.bridgeReadiness > 0 || ctx.cfg.federation.futureShapeReadiness > 0) {
-    const next = structuredClone(ctx.state);
+    const next = cloneState(ctx.state);
     if (t.kind === 'lantids') next.map[hexKey]!.additionalMine = ctx.seat;
     else next.map[hexKey]!.building = { type: 'mine', player: ctx.seat };
     s += partialFederationBridgeDelta(ctx, next);
@@ -750,7 +760,7 @@ function scoreBuildMine(
   const human = cfg.humanResidual;
   if (human.unfedNearPv !== 0) {
     let nearPv = 0;
-    for (const h of hexesWithin(ctx.state.map, hexKey, 2)) {
+    for (const h of hexesWithinTwo(ctx.state.map, hexKey)) {
       if (h === hexKey) continue;
       const hex = ctx.state.map[h]!;
       if (hex.federations.includes(ctx.seat)) continue;
@@ -829,7 +839,7 @@ function incomeTechOutletValue(ctx: EvalCtx, choice: TechChoiceScoreInput, sourc
     const existing = new Set(current.map((action) => stableStringify(action)));
     let alternative = 0;
     for (const action of current) alternative = Math.max(alternative, scoreGeneric(nextCtx, action));
-    const deferred = structuredClone(next);
+    const deferred = cloneState(next);
     deferred.round++;
     applyGain(deferred, ctx.seat, totalIncome(deferred, deferred.players[ctx.seat]!));
     const artifactPower = deferred.players[ctx.seat]!.artifacts.filter((artifact) => artifact.id === 'art-pwt').length * 2;
@@ -863,7 +873,7 @@ function scoreTechChoice(ctx: EvalCtx, choice: TechChoiceScoreInput, source?: Ac
   if (track !== undefined && track !== null) {
     s += researchLevelValue(ctx, track, ctx.me.research[track] + 1,
       ctx.cfg.tech.acquiredCover && choice.techTile !== undefined && choice.techTile !== null);
-    s += lostPlanetShapeValue(ctx, track, ctx.me.research[track] + 1, choice.lostPlanetHex);
+    s += lostPlanetShapeValue(ctx, track, ctx.me.research[track] + 1, choice.lostPlanetHex, choice);
     s += scoringVp(ctx, 'research') + ownedTechTriggerVp(ctx, 'research');
   }
   if (choice.flipToken !== undefined) {
@@ -926,7 +936,7 @@ function upgradeFederationReadiness(ctx: EvalCtx, hexKey: HexKey, to: BuildingTy
   const building = ctx.state.map[hexKey]?.building;
   if (building === undefined) return 0;
   const before = fewestFederationSatellites(ctx.state, ctx.seat);
-  const next = structuredClone(ctx.state);
+  const next = cloneState(ctx.state);
   next.map[hexKey]!.building!.type = to;
   if (to === 'pi') next.players[ctx.seat]!.buildings.pi = 0;
   const after = fewestFederationSatellites(next, ctx.seat);
@@ -938,7 +948,7 @@ function mineFederationReadiness(ctx: EvalCtx, hexKey: HexKey, kind: MineEstimat
   if (weight === 0 || nearbyGroupPv(ctx, hexKey, 1) < 4) return 0;
   const before = fewestFederationSatellites(ctx.state, ctx.seat);
   if (before === 0) return 0;
-  const next = structuredClone(ctx.state);
+  const next = cloneState(ctx.state);
   const hex = next.map[hexKey]!;
   if (kind === 'lantids') hex.additionalMine = ctx.seat;
   else hex.building = { type: 'mine', player: ctx.seat };
@@ -979,7 +989,7 @@ function spaceGiantsPiTechValue(ctx: EvalCtx, action: Extract<Action, { type: 'u
 export function itarsGaiaTechValue(ctx: EvalCtx, state = ctx.state): number {
   const p = state.players[ctx.seat]!;
   if (ctx.cfg.upgrade.itarsGaiaTechMult === 0 || p.faction !== 'itars' || p.buildings.pi !== 0 || p.power.gaia < 4) return 0;
-  const pending = structuredClone(state);
+  const pending = cloneState(state);
   pending.pending = { kind: 'itars-gaia', player: ctx.seat };
   const nextCtx = evalCtx(pending, ctx.seat, ctx.cfg);
   let best = 0;
@@ -1012,13 +1022,13 @@ export function ac2QicOutletValue(ctx: EvalCtx): number {
   ) return 0;
   const cached = AC2_QIC_OUTLET_CACHE.get(ctx);
   if (cached !== undefined) return cached;
-  const state = structuredClone(ctx.state);
+  const state = cloneState(ctx.state);
   state.pending = null;
   state.turnHold = null;
   state.currentPlayerIdx = ctx.seat;
   state.board.boardActionsUsed = [];
   state.board.shipActionsUsed = [];
-  const before = structuredClone(state);
+  const before = cloneState(state);
   before.players[ctx.seat]!.buildings.ac2 = 1;
   const beforeActions = new Set(
     [...enumerateBoardActions(before, ctx.seat), ...enumerateShipActions(before, ctx.seat)]
@@ -1043,13 +1053,14 @@ export function ac2QicOutletValue(ctx: EvalCtx): number {
 }
 
 function bestUpgradeFollowUp(ctx: EvalCtx, action: Extract<Action, { type: 'upgrade' }>): number {
+  const options = upgradeOptionsAfter(ctx, action);
+  if (options === null || options.actions.length === 0) return 0;
+  const { before, actions } = options;
+  const nextCtx: EvalCtx = ctx.cfg.upgrade.followUpNextRound
+    ? evalCtx(before, ctx.seat, ctx.cfg)
+    : { ...ctx, state: before, me: before.players[ctx.seat]! };
   let best = 0;
-  for (const continuation of upgradeContinuations(ctx, action)) {
-    const nextCtx: EvalCtx = ctx.cfg.upgrade.followUpNextRound
-      ? evalCtx(continuation.before, ctx.seat, ctx.cfg)
-      : { ...ctx, state: continuation.before, me: continuation.before.players[ctx.seat]! };
-    best = Math.max(best, scoreAction(nextCtx, continuation.action));
-  }
+  for (const candidate of actions) best = Math.max(best, scoreAction(nextCtx, candidate));
   return best;
 }
 
@@ -1096,7 +1107,7 @@ function upgradeFollowUpValue(ctx: EvalCtx, action: Extract<Action, { type: 'upg
 
 function colonizationRoom(ctx: EvalCtx, hexKey: HexKey): number {
   let room = 0;
-  for (const h of hexesWithin(ctx.state.map, hexKey, 2)) {
+  for (const h of hexesWithinTwo(ctx.state.map, hexKey)) {
     const hex = ctx.state.map[h]!;
     if (hex.additionalMine !== undefined) continue;
     const empty = COLONIZABLE.has(hex.planet) && hex.building === undefined;
@@ -1155,7 +1166,7 @@ function scoreUpgrade(ctx: EvalCtx, action: Extract<Action, { type: 'upgrade' }>
   s += upgradeIncomeNpv(ctx, hexKey, to);
   s += scoreTechChoice(ctx, action, action);
   if (ctx.cfg.federation.bridgeReadiness > 0 || ctx.cfg.federation.futureShapeReadiness > 0) {
-    const next = structuredClone(ctx.state);
+    const next = cloneState(ctx.state);
     next.map[hexKey]!.building!.type = to;
     if (to === 'pi') next.players[ctx.seat]!.buildings.pi = 0;
     s += partialFederationBridgeDelta(ctx, next);
@@ -1225,7 +1236,7 @@ function scoreUpgrade(ctx: EvalCtx, action: Extract<Action, { type: 'upgrade' }>
     ctx.cfg.final.distanceProgressMult !== 0 &&
     (to === 'pi' || to === 'ac1' || to === 'ac2')
   ) {
-    const next = structuredClone(state);
+    const next = cloneState(state);
     next.map[hexKey]!.building!.type = to;
     const delta =
       finalCount(next, seat, 'pi-academy-distance') -
@@ -1236,35 +1247,46 @@ function scoreUpgrade(ctx: EvalCtx, action: Extract<Action, { type: 'upgrade' }>
   return s;
 }
 
+const upgradePrices = [
+  BUILDING_COST.tsAdjacent, BUILDING_COST.ts, BUILDING_COST.lab, BUILDING_COST.pi, BUILDING_COST.academy,
+];
+
 function formationTokenOutletValue(ctx: EvalCtx, action: Extract<Action, { type: 'form-federation' }>): number {
   const mult = ctx.cfg.federation.tokenOutletMult;
   if (mult === 0 || (action.token !== 'fed4' && action.token !== 'fed5')) return 0;
-  const currentUpgrades = new Set(
-    enumerateActions(ctx.state, ctx.seat)
-      .filter((candidate) => candidate.type === 'upgrade')
-      .map((candidate) => stableStringify(candidate)),
-  );
   let next: GameState;
   try {
     next = applyAction(ctx.state, action, { assumeLegal: true });
   } catch {
     return 0;
   }
+  const before = ctx.me.resources;
+  const after = next.players[ctx.seat]!.resources;
+  const newlyAffordable = (cost: { ore: number; credits: number }) =>
+    (before.ore < cost.ore || before.credits < cost.credits) &&
+    after.ore >= cost.ore && after.credits >= cost.credits;
+  // 获得绿面标记也能解锁高级板和 L5。这里只计矿、钱刚好付得起的建筑。
+  if (!upgradePrices.some(newlyAffordable)) return 0;
   next.turnHold = null;
   next.currentPlayerIdx = ctx.seat;
   next.passedPlayers = next.passedPlayers.filter((player) => player !== ctx.seat);
   const nextCtx = evalCtx(next, ctx.seat, ctx.cfg);
-  let bestExisting = 0;
+  const legal = enumerateActions(next, ctx.seat);
+  const unlocked = new Set<Action>();
   let bestUnlocked = 0;
-  for (const candidate of enumerateActions(next, ctx.seat)) {
-    const key = stableStringify(candidate);
-    if (candidate.type === 'upgrade' && !currentUpgrades.has(key)) {
-      bestUnlocked = Math.max(bestUnlocked, scoreGeneric(nextCtx, candidate));
-    } else if (candidate.type !== 'form-federation' && candidate.type !== 'pass') {
-      bestExisting = Math.max(bestExisting, scoreGeneric(nextCtx, candidate));
-    }
+  for (const candidate of legal) {
+    if (candidate.type !== 'upgrade' || !newlyAffordable(upgradeCost(next, ctx.seat, candidate.hex, candidate.to))) continue;
+    unlocked.add(candidate);
+    bestUnlocked = Math.max(bestUnlocked, scoreGeneric(nextCtx, candidate));
   }
-  return Math.max(0, bestUnlocked - bestExisting) * mult;
+  if (bestUnlocked === 0) return 0;
+  let bestExisting = 0;
+  for (const candidate of legal) {
+    if (unlocked.has(candidate) || candidate.type === 'form-federation' || candidate.type === 'pass') continue;
+    bestExisting = Math.max(bestExisting, scoreGeneric(nextCtx, candidate));
+    if (bestExisting >= bestUnlocked) return 0;
+  }
+  return (bestUnlocked - bestExisting) * mult;
 }
 
 function formationMineOutletValue(ctx: EvalCtx, action: Extract<Action, { type: 'form-federation' }>): number {
@@ -1337,7 +1359,7 @@ function formationPowerTokenReserveValue(ctx: EvalCtx, action: Extract<Action, {
   ).length;
   const remaining = Math.max(0, ctx.cfg.federation.targetCount - held - 1);
   const p = ctx.me;
-  const tokens = p.power.bowl1 + p.power.bowl2 + p.power.bowl3 + (p.power.brainstone !== 'none' ? 1 : 0);
+  const tokens = powerTokensInCycle(p, ctx.state.config.powerTokenRules);
   const afterSatellites = Math.max(0, tokens - action.satellites.length);
   const deficit = Math.max(0, remaining * 2 - afterSatellites);
   return Math.min(2, deficit) * mult;
@@ -1390,34 +1412,55 @@ function scoreFormFederation(
   return s;
 }
 
-function lostPlanetFinalValue(ctx: EvalCtx, track: ResearchTrack, newLevel: number, hex: HexKey | undefined): number {
-  if (hex === undefined || RESEARCH_TRACKS[track].levels[newLevel - 1]?.placesLostPlanet !== true) return 0;
-  const next = structuredClone(ctx.state);
-  const cell = next.map[hex]!;
-  cell.planet = 'lost';
-  cell.satelliteOf = ctx.seat;
-  const player = next.players[ctx.seat]!;
-  player.lostPlanetPlaced = true;
+function lostPlanetFinalValue(ctx: EvalCtx, hex: HexKey): number {
+  const player = { ...ctx.me, lostPlanetPlaced: true, colonizedPlanetTypes: [...ctx.me.colonizedPlanetTypes] };
   if (!player.colonizedPlanetTypes.includes('lost')) player.colonizedPlanetTypes.push('lost');
+  const next: GameState = {
+    ...ctx.state,
+    map: { ...ctx.state.map, [hex]: { ...ctx.state.map[hex]!, planet: 'lost', satelliteOf: ctx.seat } },
+    players: [...ctx.state.players],
+  };
+  next.players[ctx.seat] = player;
   let value = 0;
   for (const tile of next.board.finalScoring) {
     const condition = FINAL_SCORING[tile]?.condition;
     if (condition === undefined) continue;
+    if (condition === 'structure-fed' && next.config.lostPlanetRules === 'standard') {
+      for (const key of nearbyFederationAdditions(next, ctx.seat, hex)) {
+        const cell = next.map[key]!;
+        next.map[key] = { ...cell, federations: [...cell.federations, ctx.seat] };
+      }
+    }
     value += finalProgressValue(ctx, condition, finalCount(next, ctx.seat, condition) - finalCount(ctx.state, ctx.seat, condition));
   }
   return value;
 }
 
-function lostPlanetShapeValue(ctx: EvalCtx, track: ResearchTrack, newLevel: number, hex: HexKey | undefined): number {
+// 同一次决策中，拿板、升级、直接研究的不同载荷可指向同一落点。
+const lostPlacementCache = new WeakMap<EvalCtx, Map<HexKey, number>>();
+
+function lostPlanetShapeValue(
+  ctx: EvalCtx, track: ResearchTrack, newLevel: number, hex: HexKey | undefined, choice?: TechChoiceScoreInput,
+): number {
   if (hex === undefined || RESEARCH_TRACKS[track].levels[newLevel - 1]?.placesLostPlanet !== true) return 0;
+  const { range } = lostPlanetAccess(ctx.state, ctx.seat, choice);
+  const fee = costValue(ctx, { qic: lostPlanetFees(ctx, range).get(hex) ?? 0 });
+  let cache = lostPlacementCache.get(ctx);
+  if (cache === undefined) {
+    cache = new Map();
+    lostPlacementCache.set(ctx, cache);
+  }
+  const saved = cache.get(hex);
+  if (saved !== undefined) return saved - fee;
   const newPlanetType = !ctx.me.colonizedPlanetTypes.includes('lost');
   const newSector = ctx.state.map[hex]!.sector !== 'interspace' && !ctx.me.colonizedSectors.includes(ctx.state.map[hex]!.sector);
-  const qic = lostPlanetCandidates(ctx.state, ctx.seat).find((candidate) => candidate.hex === hex)?.qic ?? 0;
-  return federationPlacementValue(ctx, hex, 1) * ctx.cfg.research.lostPlanetShapeMult + lostPlanetFinalValue(ctx, track, newLevel, hex) +
+  const score = federationPlacementValue(ctx, hex, 1) * ctx.cfg.research.lostPlanetShapeMult + lostPlanetFinalValue(ctx, hex) +
     factionMineTriggerValue(ctx, hex, 'lost', newPlanetType, newSector) +
     scoringVp(ctx, 'build-mine') + ownedTechTriggerVp(ctx, 'build-mine') +
     (newPlanetType ? scoringVp(ctx, 'build-mine-new-planet-type') : 0) +
-    (newSector ? scoringVp(ctx, 'build-mine-new-sector') : 0) - costValue(ctx, { qic });
+    (newSector ? scoringVp(ctx, 'build-mine-new-sector') : 0);
+  cache.set(hex, score);
+  return score - fee;
 }
 
 function scoreResearch(ctx: EvalCtx, action: Extract<Action, { type: 'research' }>): number {
@@ -1586,7 +1629,7 @@ function resourceDevelopmentUnlock(
   }
   let deferredBest = 0;
   if (beforeResearch !== null && incomeResearchMult > 0 && next.round < 6) {
-    const deferred = structuredClone(next);
+    const deferred = cloneState(next);
     deferred.round++;
     const p = deferred.players[ctx.seat]!;
     const knowledge = totalIncome(deferred, p).knowledge ?? 0;
@@ -1601,7 +1644,7 @@ function resourceDevelopmentUnlock(
   }
   let deferredUpgradeBest = 0;
   if (incomeUpgradeMult > 0 && next.round < 6) {
-    const deferred = structuredClone(next);
+    const deferred = cloneState(next);
     deferred.round++;
     const p = deferred.players[ctx.seat]!;
     const income = totalIncome(deferred, p);
@@ -1668,7 +1711,7 @@ export function powerSavingOpportunity(ctx: EvalCtx, action: Extract<Action, { t
     mult === 0 || ctx.state.round > 3 || (BOARD_ACTIONS[action.action].cost.power ?? 0) === 0 ||
     evalSpendablePower(ctx.me) >= 7
   ) return 0;
-  const saved = structuredClone(ctx.state);
+  const saved = cloneState(ctx.state);
   nextRoundPower(saved, ctx.seat);
   if (evalSpendablePower(saved.players[ctx.seat]!) < 7) return 0;
   let spent: GameState;
@@ -1756,26 +1799,28 @@ function tinkeringTileValue(ctx: EvalCtx, tile: TinkeringTileId): number {
   }
 }
 
+const bestFormationByContext = new WeakMap<EvalCtx, number | null>();
+
 function bestFederationActionScore(ctx: EvalCtx): number | null {
+  const cached = bestFormationByContext.get(ctx);
+  if (cached !== undefined) return cached;
   let best: number | null = null;
   for (const action of enumerateActions(ctx.state, ctx.seat)) {
     if (action.type !== 'form-federation') continue;
     const score = scoreAction(ctx, action);
     if (best === null || score > best) best = score;
   }
+  bestFormationByContext.set(ctx, best);
   return best;
 }
 
 function ambasSwapValue(ctx: EvalCtx, payload: ActionPayload | undefined): number {
-  const mineHex = payload?.hex;
-  const piHex = (Object.keys(ctx.state.map) as HexKey[]).find(
-    (h) => ctx.state.map[h]?.building?.type === 'pi' && ctx.state.map[h]?.building.player === ctx.seat,
-  );
-  if (mineHex === undefined || piHex === undefined) return -2;
+  if (payload?.hex === undefined) return -2;
   const before = bestFederationActionScore(ctx);
-  const next = structuredClone(ctx.state);
-  next.map[piHex]!.building = { type: 'mine', player: ctx.seat };
-  next.map[mineHex]!.building = { type: 'pi', player: ctx.seat };
+  const next = applyAction(ctx.state, { type: 'special-action', action: 'ambas-swap', payload }, { assumeLegal: true });
+  // 下一次主行动可以成联，换位能力已由引擎标为本轮用过。
+  next.turnHold = null;
+  next.currentPlayerIdx = ctx.seat;
   const after = bestFederationActionScore(evalCtx(next, ctx.seat, ctx.cfg));
   if (after === null) return 0;
   return Math.max(0, after - (before ?? 0));
@@ -1954,7 +1999,7 @@ export function standardShipTechOption(ctx: EvalCtx): number {
     !ctx.me.exploredShips.includes('rebellion') || ctx.state.board.shipActionsUsed.includes('rebellion:ship-tech-tile') ||
     ctx.me.resources.qic >= 3
   ) return 0;
-  const projected = structuredClone(ctx.state);
+  const projected = cloneState(ctx.state);
   projected.players[ctx.seat]!.resources.qic = 3;
   const projectedCtx = evalCtx(projected, ctx.seat, ctx.cfg);
   let best = -Infinity;
@@ -2094,7 +2139,7 @@ export function exploreShipActionUnlockValue(ctx: EvalCtx, ship: ShipId): number
   }
   const cached = cache.get(ship);
   if (cached !== undefined) return cached;
-  const state = structuredClone(ctx.state);
+  const state = cloneState(ctx.state);
   state.pending = null;
   state.turnHold = null;
   state.currentPlayerIdx = ctx.seat;
@@ -2120,7 +2165,7 @@ export function exploreShipActionUnlockValue(ctx: EvalCtx, ship: ShipId): number
   return value;
 }
 
-function rangeQicCost(ctx: EvalCtx, hex: HexKey, tempRange = 0): number {
+export function rangeQicCost(ctx: EvalCtx, hex: HexKey, tempRange = 0): number {
   const sources = rangeSources(ctx.state, ctx.seat);
   if (sources.length === 0) return 0;
   const need = minDistanceToAny(ctx.state.map, sources, hex) - rangeOf(ctx.me) - tempRange;
@@ -2351,7 +2396,7 @@ function scorePlaceInitialMine(ctx: EvalCtx, hexKey: HexKey): number {
   if (hex === undefined) return -100;
   const steps = terraformStepsFor(ctx.me, hex.planet);
   let s = cfg.base - cfg.perTerraformStep * steps;
-  const near = hexesWithin(state.map, hexKey, 2);
+  const near = hexesWithinTwo(state.map, hexKey);
   for (const h of near) {
     const b = state.map[h]?.building;
     if (b !== undefined && b.player !== seat) s += cfg.nearOpponent;
@@ -2369,6 +2414,16 @@ function scorePlaceInitialMine(ctx: EvalCtx, hexKey: HexKey): number {
       const distance = minDistanceToAny(state.map, [hexKey], ship.hex);
       if (distance >= 1 && distance <= 3) s += (4 - distance) * cfg.shipAccess;
     }
+  }
+  if (cfg.fleetRangeCost && state.config.lostFleet && state.board.ships.length > 0) {
+    const sources = [...rangeSources(state, seat), hexKey];
+    const range = rangeOf(ctx.me);
+    const fees = state.board.ships.map(ship => {
+      const distance = minDistanceToAny(state.map, sources, ship.hex);
+      return Math.max(0, Math.ceil((distance - range) / 2));
+    }).sort((a, b) => a - b);
+    const nearest = fees.slice(0, shuttlesPerPlayer(state.config.playerCount));
+    s -= ctx.cfg.resources.qic * nearest.reduce((sum, fee) => sum + fee, 0) / nearest.length;
   }
   s += setupFutureMineValue(ctx, hexKey);
   s += setupRegionClusterValue(ctx, hexKey) * cfg.regionCluster;
@@ -2420,22 +2475,37 @@ function scoreGeneric(ctx: EvalCtx, action: Action): number {
       return scoreFreeConversion(ctx, action);
     case 'burn':
       return scoreBurn(ctx);
+    case 'brainstone-charge':
+      return action.destination === 'bowl3' ? 3 : action.destination === 'bowl2' ? 2 : 1;
     case 'charge': {
       const pending = ctx.state.pending;
       if (pending?.kind === 'charge') {
         const offer = pending.queue[0];
         if (offer !== undefined) {
           const mult = ctx.cfg.phase[ctx.phase].chargeMult;
-          const p = ctx.me;
-          const taklonsPi = p.faction === 'taklons' && p.buildings.pi === 0;
-          const chargeable =
-            p.power.bowl1 +
-            p.power.bowl2 +
-            (p.power.brainstone === 'bowl1' || p.power.brainstone === 'bowl2' ? 1 : 0) +
-            (taklonsPi ? 1 : 0);
-          const actual = Math.min(offer.amount, chargeable, p.vp + 1);
-          const vpCost = Math.max(0, actual - 1);
-          return actual * ctx.cfg.resources.chargePower * mult - vpCost * ctx.cfg.charge.vpCostRate;
+          const actual = previewPassiveCharge(ctx.me, action.amount ?? offer.amount, action, ctx.state.config.taklonsChargeRules ?? 'legacy');
+          if (actual.vpCost > 0 && ctx.cfg.charge.passedIncomeCharge && ctx.state.config.lostFleet &&
+              ctx.state.round < 6 && ctx.state.passedPlayers.includes(ctx.seat) &&
+              !(ctx.me.faction === 'taklons' && ctx.me.buildings.pi === 0)) {
+            const income = totalIncome(ctx.state, ctx.me);
+            if (incomeCanFullyCharge(ctx.me, income.powerToken ?? 0, income.chargePower ?? 0)) return -actual.vpCost;
+          }
+          if (ctx.cfg.charge.finalRoundResourceCost && ctx.state.config.lostFleet && ctx.state.round === 6 && actual.vpCost > 0) {
+            const resourceGain = finalResourceVp(actual.player) - finalResourceVp(ctx.me);
+            // 资源结算已能回本时，接受还保留了本轮花魔力的选择。
+            if (resourceGain >= actual.vpCost) return 1;
+            if (spendablePower(actual.player) === spendablePower(ctx.me)) return resourceGain - actual.vpCost;
+          }
+          const value = actual.amount * ctx.cfg.resources.chargePower * mult - actual.vpCost * ctx.cfg.charge.vpCostRate;
+          if (ctx.me.faction === 'taklons' && (ctx.state.config.taklonsChargeRules ?? 'legacy') !== 'legacy') {
+            const ready = spendablePower(actual.player) - spendablePower(ctx.me);
+            // 脑石出 I 区后，下一次从 II 充入 III 可获得三点可花魔力。
+            const advancedStone = ctx.me.power.brainstone === 'bowl1' && actual.player.power.brainstone !== 'bowl1';
+            return value + ready * ctx.cfg.resources.spendPower +
+              (advancedStone ? 2 * ctx.cfg.resources.chargePower * mult : 0) +
+              (ctx.me.buildings.pi === 0 ? ctx.cfg.resources.powerToken : 0);
+          }
+          return value;
         }
       }
       return 0;
@@ -2461,7 +2531,7 @@ function scoreGeneric(ctx: EvalCtx, action: Action): number {
       return scoreBuildMine(ctx, action.hex, ctx.state.pending.opts);
     }
     case 'income-order':
-      // tokens-first 通常 III 区更多（新 token 参与充能），微优
+      // 静态分略偏好让新豆参与充能。
       return action.order === 'tokens-first' ? 0.2 : 0;
     case 'confirm-turn':
       return 0;

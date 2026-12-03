@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 import {
   applyAction,
   enumerateActions,
+  mapNeighbors,
   newGame,
   settleSetupSkips,
   stableStringify,
@@ -27,12 +28,21 @@ function barePassScore(state: GameState, actor: PlayerIndex): number {
 
 describe('边界场景棋理', () => {
   it('联邦组建：能组时优于裸 pass；同形状高收益标记优先、卫星越少越好', () => {
-    // 真实局面：能组联邦时最佳联邦 > 裸 pass（seed=1 第 3 轮命中）。
-    const { state, actor, legal } = playUntil(
-      (s, _a, l) => s.phase === 'action' && l.some((a) => a.type === 'form-federation'),
-      { seed: 1 },
-    );
-    const feds = legal.filter((a) => a.type === 'form-federation');
+    const state = newGame({ seed: 1, playerCount: 2, factions: ['terrans', 'xenos'], lostFleet: false });
+    state.phase = 'action';
+    state.round = 3;
+    state.setupStage = null;
+    state.setupQueue = [];
+    const actor = state.currentPlayerIdx;
+    const center = (Object.keys(state.map) as HexKey[]).find(hex => mapNeighbors(state.map, hex).length === 6)!;
+    const [left, right] = mapNeighbors(state.map, center);
+    for (const [hex, type] of [[center, 'pi'], [left!, 'ts'], [right!, 'lab']] as const) {
+      state.map[hex]!.planet = 'terra';
+      state.map[hex]!.building = { player: actor, type };
+      state.players[actor]!.buildings[type]--;
+    }
+    const feds = enumerateActions(state, actor).filter(a => a.type === 'form-federation');
+    expect(feds.length).toBeGreaterThan(0);
     const bestFed = Math.max(...feds.map((a) => scoreAction(state, actor, a)));
     expect(bestFed).toBeGreaterThan(barePassScore(state, actor));
 

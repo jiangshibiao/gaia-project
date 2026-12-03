@@ -270,6 +270,23 @@ describe('baltaks / ambas / firaks / bescods', () => {
     expect(p.specialUsed).toContain('firaks-down');
   });
 
+  it('firaks 用尽贸易站后不能降级，供应恢复后可再次选择', () => {
+    const state = rig(cfg('firaks'), s => {
+      const p = s.players[0]!;
+      p.buildings.pi = 0;
+      p.buildings.lab = 2;
+      p.buildings.ts = 0;
+      s.map[mineHexOf(s, 0)]!.building = { type: 'lab', player: 0 };
+    });
+    const hex = (Object.keys(state.map) as HexKey[]).find(k => state.map[k]!.building?.type === 'lab')!;
+    const action = { type: 'special-action', action: 'firaks-down', payload: { hex } } as const;
+    expect(legalOf(state).some(a => a.type === 'special-action' && a.action === 'firaks-down')).toBe(false);
+    expect(() => applyAction(state, action, { assumeLegal: true })).toThrow();
+    state.players[0]!.buildings.ts = 1;
+    expect(legalOf(state)).toContainEqual(action);
+    expect(applyAction(state, action).players[0]!.buildings.ts).toBe(0);
+  });
+
   it('firaks PI：可放弃升轨（参考 decline up）；降级的 ts 产生对手充能邀约', () => {
     const state = rig(cfg('firaks'), (s) => {
       s.players[0]!.buildings.pi = 0;
@@ -355,6 +372,29 @@ describe('geodens / gleens / ivits / xenos / hadsch-hallas', () => {
     const next = applyAction(state, action);
     expect(next.players[0]!.resources.ore).toBe(oreBefore + 1);
     expect(next.players[0]!.resources.qic).toBe(qBefore);
+  });
+
+  it('伊维茨空间站逐格结算与枚举使用相同的占位和补程费用', () => {
+    const state = rig(cfg('ivits'), s => {
+      s.players[0]!.resources.qic = 1;
+      s.players[0]!.research.nav = 0;
+      s.map = {
+        '0,0': { sector: '1', planet: 'oxide', federations: [], deepSpace: false, building: { player: 0, type: 'pi' } },
+        '1,0': { sector: '1', planet: 'empty', federations: [], deepSpace: false },
+        '2,0': { sector: '1', planet: 'empty', federations: [], deepSpace: false },
+        '3,0': { sector: '1', planet: 'empty', federations: [1], deepSpace: false, satelliteOf: 1 },
+        '4,0': { sector: '1', planet: 'empty', federations: [], deepSpace: false },
+      };
+    });
+    const station = (hex: HexKey): Action => ({ type: 'special-action', action: 'ivits-sp', payload: { hex } });
+    const choices = legalOf(state).filter(a => a.type === 'special-action' && a.action === 'ivits-sp');
+    expect(choices).toEqual([station('1,0'), station('2,0'), station('3,0')]);
+    expect(applyAction(state, station('1,0')).players[0]!.resources.qic).toBe(1);
+    expect(applyAction(state, station('2,0')).players[0]!.resources.qic).toBe(0);
+    expect(applyAction(state, station('3,0')).players[0]!.resources.qic).toBe(0);
+    for (const hex of ['0,0', '4,0', '99,99'] as const) {
+      expect(() => applyAction(state, station(hex), { assumeLegal: true })).toThrow(/非法空间站格/);
+    }
   });
 
   it('ivits PI：特殊行动放空间站（pv1、射程起点、不算殖民）', () => {

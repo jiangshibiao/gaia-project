@@ -26,25 +26,26 @@ import type {
   ShipState,
 } from '../types.js';
 import type { HexKey } from '../hex.js';
-import { minDistanceToAny } from '../map.js';
+import { mapKeys, minDistanceToAny } from '../map.js';
 import { SHIP_ACTIONS, EXPLORE_SHIP_COST_VP, EXPLORE_SHIP_COST_VP_BALTAKS } from '../data/prices.js';
 import { SHIP_ACTION_SPACES, shuttleSlotCharge, shuttlesPerPlayer } from '../data/lostfleet.js';
 import {
   addVp,
   applyGain,
-  chargePower,
   discardPowerTokens,
   gainResources,
   player,
   spendPower,
   spendResources,
   spendablePower,
+  powerTokensInCycle,
+  movePowerToGaia,
 } from '../state.js';
 import { countUnits } from '../score.js';
 import { onNewPlanetType, onQicAction, onUpgrade } from '../triggers.js';
-import { applyBuildMine, computeMineTarget, rangeOf, rangeSources } from './mine.js';
+import { applyBuildMine, computeMineTarget, computeMineTargetWithContext, rangeOf, rangeSources } from './mine.js';
 import { applyGaiaProject, enumerateGaiaProject } from './gaia.js';
-import { makeChargeOffers } from './charge.js';
+import { grantActionCharge, makeChargeOffers } from './charge.js';
 import { applyTechTileChoice, enumerateTechTileChoices, settlePendingAfter, type TechTileChoice } from './tech.js';
 import { advanceResearchLevel, legalResearchAdvances, type ResearchAdvanceChoice } from './research.js';
 import { applyFederationTokenReward, addBuildingToNearbyFederation } from './federation.js';
@@ -81,6 +82,7 @@ function exploreTarget(
   idx: PlayerIndex,
   ship: ShipState,
   opts?: { tempRange?: number },
+  precomputed?: { sources: HexKey[]; baseRange: number },
 ): { qic: number } | null {
   const p = state.players[idx]!;
   if (shuttlesAvailable(state, idx) <= 0 || p.shuttles.some((s) => s.ship === ship.id)) {
@@ -90,14 +92,10 @@ function exploreTarget(
   if (p.vp < cost.vp) {
     return null;
   }
-  if (cost.discardPower) {
-    const pw = p.power;
-    if (pw.bowl1 + pw.bowl2 + pw.bowl3 + (pw.brainstone !== 'none' ? 1 : 0) < 1) {
-      return null;
-    }
-  }
-  const range = rangeOf(p) + (opts?.tempRange ?? 0);
-  const need = minDistanceToAny(state.map, rangeSources(state, idx), ship.hex) - range;
+  if (cost.brainstoneToGaia && state.config.powerTokenRules !== 'legacy' && p.power.brainstone === 'gaia') return null;
+  if (cost.discardPower && powerTokensInCycle(p, state.config.powerTokenRules) < 1) return null;
+  const range = (precomputed?.baseRange ?? rangeOf(p)) + (opts?.tempRange ?? 0);
+  const need = minDistanceToAny(state.map, precomputed?.sources ?? rangeSources(state, idx), ship.hex) - range;
   const qic = need > 0 ? Math.ceil(need / 2) : 0;
   return p.resources.qic >= qic ? { qic } : null;
 }
@@ -114,8 +112,10 @@ export function enumerateExploreShip(state: GameState, idx: PlayerIndex): Action
     return [];
   }
   const out: Action[] = [];
+  if (shuttlesAvailable(state, idx) <= 0) return out;
+  const precomputed = { sources: rangeSources(state, idx), baseRange: rangeOf(state.players[idx]!) };
   for (const ship of state.board.ships) {
-    if (exploreTarget(state, idx, ship) !== null) {
+    if (exploreTarget(state, idx, ship, undefined, precomputed) !== null) {
       out.push({ type: 'explore-ship', ship: ship.id });
     }
   }
@@ -139,10 +139,16 @@ export function applyExploreShip(
   spendResources(p, { qic: t.qic });
   p.vp -= cost.vp;
   if (cost.discardPower) {
-    discardPowerTokens(p, 1);
+    discardPowerTokens(p, 1, state.config.powerTokenRules);
   }
   if (cost.brainstoneToGaia) {
-    p.power.brainstone = 'gaia';
+    if (p.power.brainstone === 'none' && state.config.powerTokenRules !== 'legacy') {
+      // 参考引擎 exploration.deployExplorationShuttle：脑石已弃时仍结算一次移豆，循环为空则无豆可移。
+      const tokens = Math.min(1, powerTokensInCycle(p));
+      movePowerToGaia(p, tokens, state.config.powerTokenRules);
+    } else {
+      p.power.brainstone = 'gaia';
+    }
   }
   const slot = ship.shuttleSlots.indexOf(null);
   if (slot < 0) {
@@ -154,11 +160,8 @@ export function applyExploreShip(
     p.exploredShips.push(shipId);
   }
   // 非首个探索者按格号充能。
-  const charge = shuttleSlotCharge(slot);
-  if (charge > 0) {
-    chargePower(p, charge);
-  }
   state.pending = null;
+  grantActionCharge(state, idx, shuttleSlotCharge(slot));
 }
 
 // ---------------------------------------------------------------------------
@@ -171,6 +174,7 @@ export function computeImmediateGaiaTarget(
   idx: PlayerIndex,
   hexKey: HexKey,
   opts?: { tempRange?: number },
+  sources?: HexKey[],
 ): { qic: number } | null {
   const p = state.players[idx];
   const hex = state.map[hexKey];
@@ -184,7 +188,7 @@ export function computeImmediateGaiaTarget(
     return null;
   }
   const range = rangeOf(p) + (opts?.tempRange ?? 0);
-  const need = minDistanceToAny(state.map, rangeSources(state, idx), hexKey) - range;
+  const need = minDistanceToAny(state.map, sources ?? rangeSources(state, idx), hexKey) - range;
   const qic = need > 0 ? Math.ceil(need / 2) : 0;
   return p.resources.qic >= qic ? { qic } : null;
 }
@@ -262,6 +266,7 @@ export function enumerateShipActions(state: GameState, idx: PlayerIndex): Action
   }
   const p = state.players[idx]!;
   const out: Action[] = [];
+  let sources: HexKey[] | undefined;
   for (const ship of state.board.ships) {
     if (!p.shuttles.some((s) => s.ship === ship.id)) {
       continue;
@@ -292,7 +297,7 @@ export function enumerateShipActions(state: GameState, idx: PlayerIndex): Action
           push();
           break;
         case 'gain-tech-tile':
-          for (const choice of enumerateTechTileChoices(state, idx, { fromShips: true })) {
+          for (const choice of enumerateTechTileChoices(state, idx, { fromShips: true, qicCost: def.cost.qic ?? 0 })) {
             push(payloadFromTechChoice(choice));
           }
           break;
@@ -300,15 +305,17 @@ export function enumerateShipActions(state: GameState, idx: PlayerIndex): Action
           const from = def.effect.from;
           const to = def.effect.to;
           if (p.buildings[to] > 0) {
-            for (const [key, hex] of Object.entries(state.map)) {
+            const choices = to === 'lab' ? enumerateTechTileChoices(state, idx, { fromShips: true }) : null;
+            for (const key of mapKeys(state.map)) {
+              const hex = state.map[key]!;
               if (hex.building?.type === from && hex.building.player === idx) {
-                if (to === 'lab') {
+                if (choices !== null) {
                   // 升 lab 拿科技板：每个目标格 × 每组拿板选择（与正常升级一致）。
-                  for (const choice of enumerateTechTileChoices(state, idx, { fromShips: true })) {
-                    push({ hex: key as HexKey, ...payloadFromTechChoice(choice) });
+                  for (const choice of choices) {
+                    push({ hex: key, ...payloadFromTechChoice(choice) });
                   }
                 } else {
-                  push({ hex: key as HexKey });
+                  push({ hex: key });
                 }
               }
             }
@@ -322,18 +329,21 @@ export function enumerateShipActions(state: GameState, idx: PlayerIndex): Action
           push(); // 放弃升轨（参考允许 decline up，行动格仍消耗）
           break;
         case 'gaia-project-immediate':
-          for (const key of Object.keys(state.map) as HexKey[]) {
-            if (computeImmediateGaiaTarget(state, idx, key) !== null) {
+          sources ??= rangeSources(state, idx);
+          for (const key of mapKeys(state.map)) {
+            if (computeImmediateGaiaTarget(state, idx, key, undefined, sources) !== null) {
               push({ hex: key });
             }
           }
           break;
         case 'range': {
+          sources ??= rangeSources(state, idx);
           const tempRange = def.effect.amount;
+          const range = rangeOf(p) + tempRange;
           const rem = resourcesAfterShipCost(state, idx, actionId);
           // 建矿 / 盖亚计划（临时射程，如 booster5）+ 探索飞船。
-          for (const key of Object.keys(state.map) as HexKey[]) {
-            const t = computeMineTarget(state, idx, key, { tempRange });
+          for (const key of mapKeys(state.map)) {
+            const t = computeMineTargetWithContext(state, idx, key, { tempRange }, sources, range);
             if (t !== null && rem.ore >= t.ore && rem.credits >= t.credits && rem.qic >= t.qic) {
               push({ hex: key });
             }
@@ -341,22 +351,25 @@ export function enumerateShipActions(state: GameState, idx: PlayerIndex): Action
           for (const a of enumerateGaiaProject(state, idx, { tempRange })) {
             push({ hex: (a as Extract<Action, { type: 'start-gaia-project' }>).hex });
           }
+          const precomputed = { sources, baseRange: rangeOf(p) };
           for (const target of state.board.ships) {
-            if (exploreTarget(state, idx, target, { tempRange }) !== null) {
+            if (exploreTarget(state, idx, target, { tempRange }, precomputed) !== null) {
               push({ ship: target.id });
             }
           }
           break;
         }
         case 'build-mine': {
+          sources ??= rangeSources(state, idx);
+          const range = rangeOf(p);
           const rem = resourcesAfterShipCost(state, idx, actionId);
-          for (const key of Object.keys(state.map) as HexKey[]) {
+          for (const key of mapKeys(state.map)) {
             // ship-terraform-step：参考 spaceship 建矿路径（shipCreditBuild：
             // 免 Gaia 居住费、不得 proto +6vp、排除 asteroid 目标）。
-            const t = computeMineTarget(state, idx, key, {
+            const t = computeMineTargetWithContext(state, idx, key, {
               freeTerraformSteps: def.effect.freeTerraformSteps,
               shipCreditBuild: true,
-            });
+            }, sources, range);
             if (t !== null && rem.ore >= t.ore && rem.credits >= t.credits && rem.qic >= t.qic) {
               push({ hex: key });
             }
@@ -364,12 +377,14 @@ export function enumerateShipActions(state: GameState, idx: PlayerIndex): Action
           break;
         }
         case 'build-mine-asteroid': {
+          sources ??= rangeSources(state, idx);
+          const range = rangeOf(p);
           const rem = resourcesAfterShipCost(state, idx, actionId);
-          for (const key of Object.keys(state.map) as HexKey[]) {
+          for (const key of mapKeys(state.map)) {
             if (state.map[key]!.planet !== 'asteroid') {
               continue;
             }
-            const t = computeMineTarget(state, idx, key, { asteroidNoGaiaformer: true });
+            const t = computeMineTargetWithContext(state, idx, key, { asteroidNoGaiaformer: true }, sources, range);
             // 注意 lantids：在对手小行星矿上建附加矿需付矿费（kind='lantids'），
             // 与其它小行星目标（免费）分开按完整成本校验。
             if (t !== null && rem.ore >= t.ore && rem.credits >= t.credits && rem.qic >= t.qic) {
@@ -483,7 +498,7 @@ export function applyShipAction(
     case 'gain-tech-tile': {
       const choice = techChoiceFromPayload(payload);
       const result = applyTechTileChoice(state, idx, choice);
-      settlePendingAfter(state, idx, result.offers, { freeMine: result.freeMine });
+      settlePendingAfter(state, idx, result.offers, result);
       return;
     }
     case 'free-upgrade': {
@@ -507,7 +522,7 @@ export function applyShipAction(
       if (to === 'lab') {
         // 升 lab 拿科技板（payload 科技链；techlf1 免费建矿转 pending）。
         const result = applyTechTileChoice(state, idx, techChoiceFromPayload(payload));
-        settlePendingAfter(state, idx, [...result.offers, ...offers], { freeMine: result.freeMine });
+        settlePendingAfter(state, idx, [...result.offers, ...offers], result);
         return;
       }
       break;
@@ -524,8 +539,9 @@ export function applyShipAction(
       if (payload.lostPlanetHex !== undefined) {
         choice.lostPlanetHex = payload.lostPlanetHex;
       }
-      offers = advanceResearchLevel(state, idx, choice);
-      break;
+      const research = advanceResearchLevel(state, idx, choice);
+      settlePendingAfter(state, idx, research.offers, research);
+      return;
     }
     case 'gaia-project-immediate': {
       if (payload?.hex === undefined) {
@@ -630,8 +646,7 @@ export function enumerateInspectArtifact(state: GameState, idx: PlayerIndex): Ac
   if (!p.shuttles.some((s) => s.ship === 'twilight')) {
     return [];
   }
-  const pw = p.power;
-  if (pw.bowl1 + pw.bowl2 + pw.bowl3 + (pw.brainstone !== 'none' ? 1 : 0) < 6) {
+  if (powerTokensInCycle(p, state.config.powerTokenRules) < 6) {
     return [];
   }
   const out: Action[] = [];
@@ -681,7 +696,7 @@ export function applyInspectArtifact(
   if (ai < 0) {
     throw new IllegalActionError('artifact-unavailable', `神器不在 Twilight 上: ${artifact}`);
   }
-  discardPowerTokens(p, 6);
+  discardPowerTokens(p, 6, state.config.powerTokenRules);
   const taken = twilight.artifacts.splice(ai, 1)[0]!;
   p.artifacts.push(taken);
   switch (taken.id) {

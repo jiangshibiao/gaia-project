@@ -72,6 +72,18 @@ const STARTING_VP = 10;
 // newGame
 // ---------------------------------------------------------------------------
 
+/** 未标记规则版本的已存对局沿用创建时的支付、充能、联邦走线与失落星放置。 */
+export function recordedGameConfig(config: GameConfig): GameConfig {
+  return {
+    ...config,
+    powerTokenRules: config.powerTokenRules ?? 'legacy',
+    taklonsChargeRules: config.taklonsChargeRules ?? 'legacy',
+    federationRoutes: config.federationRoutes ?? 'legacy',
+    lostPlanetRules: config.lostPlanetRules ?? 'legacy',
+    ivitsFederationRules: config.ivitsFederationRules ?? 'legacy',
+  };
+}
+
 export function newGame(config: GameConfig): GameState {
   validateConfig(config);
   const lostFleet = config.lostFleet ?? true;
@@ -123,6 +135,11 @@ export function newGame(config: GameConfig): GameState {
 
   return {
     config: {
+      powerTokenRules: config.powerTokenRules ?? 'standard',
+      taklonsChargeRules: config.taklonsChargeRules ?? 'active-choice',
+      federationRoutes: config.federationRoutes ?? 'multi-group',
+      lostPlanetRules: config.lostPlanetRules ?? 'standard',
+      ivitsFederationRules: config.ivitsFederationRules ?? 'minimal-extensions',
       playerCount: config.playerCount,
       seed: config.seed,
       factions: [...config.factions],
@@ -155,6 +172,21 @@ export function newGame(config: GameConfig): GameState {
 }
 
 function validateConfig(config: GameConfig): void {
+  if (config.ivitsFederationRules !== undefined && !['legacy', 'standard', 'minimal-extensions'].includes(config.ivitsFederationRules)) {
+    throw new IllegalActionError('invalid-config', '不支持此对局的伊维茨联邦规则');
+  }
+  if (config.lostPlanetRules !== undefined && config.lostPlanetRules !== 'standard' && config.lostPlanetRules !== 'legacy') {
+    throw new IllegalActionError('invalid-config', '不支持此对局的失落星放置规则');
+  }
+  if (config.federationRoutes !== undefined && !['legacy', 'standard', 'multi-group'].includes(config.federationRoutes)) {
+    throw new IllegalActionError('invalid-config', '不支持此对局的联邦走线规则');
+  }
+  if (config.taklonsChargeRules !== undefined && !['standard', 'legacy', 'active-choice'].includes(config.taklonsChargeRules)) {
+    throw new IllegalActionError('invalid-config', '不支持此对局的塔克隆充能规则');
+  }
+  if (config.powerTokenRules !== undefined && config.powerTokenRules !== 'standard' && config.powerTokenRules !== 'legacy') {
+    throw new IllegalActionError('invalid-config', '不支持此对局的魔力支付规则');
+  }
   if (!Number.isInteger(config.playerCount) || config.playerCount < 1 || config.playerCount > 4) {
     throw new IllegalActionError('invalid-config', `playerCount 必须为 1–4 的整数: ${config.playerCount}`);
   }

@@ -31,6 +31,7 @@ import {
   TECH_TILES,
   ADV_TECH_TILES,
   playerBuildings,
+  previewPassiveCharge,
   terraformStepsFor,
   type Action,
   type BoardActionId,
@@ -441,10 +442,17 @@ export function describeAction(state: GameState, seat: PlayerIndex, action: Acti
     }
     case 'burn':
       return '烧脑（不耗回合）：II区弃1token，另1个II区token→III区';
+    case 'brainstone-charge':
+      return `充能后将脑石放在 ${action.destination}`;
     case 'charge': {
       const pending = state.pending;
       const offer = pending?.kind === 'charge' ? pending.queue[0] : undefined;
-      return offer !== undefined ? `接受充能${offer.amount}pw（-${offer.vpCost}vp）` : '接受充能';
+      if (offer === undefined) return '接受充能';
+      const result = previewPassiveCharge(state.players[offer.player]!, action.amount ?? offer.amount, action, state.config.taklonsChargeRules ?? 'legacy');
+      const after = result.player.power;
+      const bowls = result.player.faction === 'taklons'
+        ? `；普豆 I/II/III=${after.bowl1}/${after.bowl2}/${after.bowl3}，脑石 ${after.brainstone}` : '';
+      return `接受充能${result.amount}pw（-${result.vpCost}vp）${bowls}`;
     }
     case 'decline-charge':
       return '拒绝充能';

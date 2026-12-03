@@ -25,7 +25,7 @@
 import { IllegalActionError } from '../errors.js';
 import type { Action, GameState, PlanetType, PlayerIndex, PlayerState } from '../types.js';
 import type { HexKey } from '../hex.js';
-import { colonizedHexes, minDistanceToAny } from '../map.js';
+import { colonizedHexes, mapKeys, minDistanceToAny } from '../map.js';
 import { terraformingSteps, HOME_PLANET_TYPES } from '../data/planets.js';
 import { BUILDING_POWER_VALUE } from '../data/prices.js';
 import { BASE_RANGE, BASE_TERRAFORM_COST_PER_STEP, RESEARCH_TRACKS } from '../data/research.js';
@@ -63,6 +63,10 @@ export interface MineTarget {
   gaiaformerRecover: boolean;
 }
 
+export function hasRangeTech(p: PlayerState): boolean {
+  return p.techTiles.includes('techlf2') && !p.advTechTiles.some(tile => tile.covers === 'techlf2');
+}
+
 /** 基础射程（nav 轨：L0–1=1、L2–3=2、L4=3、L5=4；techlf2 未被覆盖时 +1）。 */
 export function rangeOf(p: PlayerState): number {
   let range = BASE_RANGE;
@@ -73,12 +77,7 @@ export function rangeOf(p: PlayerState): number {
       range = r;
     }
   }
-  // techlf2 被动：基本射程 +1（被高级板覆盖时失效）。
-  const covered = new Set(p.advTechTiles.map((a) => a.covers));
-  if (p.techTiles.includes('techlf2') && !covered.has('techlf2')) {
-    range += 1;
-  }
-  return range;
+  return range + Number(hasRangeTech(p));
 }
 
 /** terraform 每步 ore 费（terra 轨：L0–1=3、L2=2、L3+=1）。 */
@@ -117,12 +116,13 @@ export function terraformStepsFor(p: PlayerState, target: PlanetType): number {
 /** 射程起点：已殖民 hex + 空间站 + Lost Planet（视为已殖民）。 */
 export function rangeSources(state: GameState, idx: PlayerIndex): HexKey[] {
   const out = colonizedHexes(state.map, idx);
-  for (const [key, hex] of Object.entries(state.map)) {
+  for (const key of mapKeys(state.map)) {
+    const hex = state.map[key]!;
     if (hex.building?.type === 'sp' && hex.building.player === idx) {
-      out.push(key as HexKey);
+      out.push(key);
     }
     if (hex.planet === 'lost' && hex.satelliteOf === idx) {
-      out.push(key as HexKey);
+      out.push(key);
     }
   }
   return out;
@@ -149,6 +149,21 @@ export function computeMineTarget(
   idx: PlayerIndex,
   hexKey: HexKey,
   opts?: MineOptions,
+  sources?: HexKey[],
+): MineTarget | null {
+  const p = state.players[idx];
+  if (p === undefined) return null;
+  return computeMineTargetWithContext(state, idx, hexKey, opts, sources, rangeOf(p) + (opts?.tempRange ?? 0));
+}
+
+/** 包内共享：枚举全图目标时复用预计算的 range，避免逐格重算研究轨与射程片。 */
+export function computeMineTargetWithContext(
+  state: GameState,
+  idx: PlayerIndex,
+  hexKey: HexKey,
+  opts: MineOptions | undefined,
+  sources: HexKey[] | undefined,
+  range: number,
 ): MineTarget | null {
   const p = state.players[idx];
   const hex = state.map[hexKey];
@@ -156,13 +171,11 @@ export function computeMineTarget(
     return null;
   }
   const freeSteps = opts?.freeTerraformSteps ?? 0;
-  const range = rangeOf(p) + (opts?.tempRange ?? 0);
-  const sources = rangeSources(state, idx);
   const qicBoost = (free: boolean): number => {
     if (free || opts?.unlimitedRange === true) {
       return 0;
     }
-    const need = minDistanceToAny(state.map, sources, hexKey) - range;
+    const need = minDistanceToAny(state.map, sources ?? rangeSources(state, idx), hexKey) - range;
     return need > 0 ? Math.ceil(need / 2) : 0;
   };
 
@@ -256,8 +269,30 @@ function canAfford(p: PlayerState, t: MineTarget): boolean {
 export function enumerateBuildMine(state: GameState, idx: PlayerIndex): Action[] {
   const p = state.players[idx]!;
   const out: Action[] = [];
-  for (const key of Object.keys(state.map) as HexKey[]) {
-    const t = computeMineTarget(state, idx, key);
+  if (p.buildings.mine <= 0) return out;
+  const sources = rangeSources(state, idx);
+  const range = rangeOf(p);
+  const maxDist = range + 2 * p.resources.qic;
+  const lantids = p.faction === 'lantids';
+  const noGaiaformer = p.gaiaformers.available < 1;
+  for (const key of mapKeys(state.map)) {
+    const cell = state.map[key]!;
+    let lantidCandidate = false;
+    if (lantids && cell.additionalMine === undefined) {
+      const b = cell.building;
+      lantidCandidate = (b !== undefined && b.player !== idx && BUILDING_POWER_VALUE[b.type] > 0) ||
+        (cell.planet === 'lost' && cell.satelliteOf !== undefined && cell.satelliteOf !== idx);
+    }
+    if (!lantidCandidate) {
+      if (cell.building !== undefined || cell.ship !== undefined) continue;
+      if (cell.gaiaformerOf !== undefined && cell.gaiaformerOf !== idx) continue;
+      const pl = cell.planet;
+      if (!(HOME_PLANET_TYPES as readonly string[]).includes(pl) && pl !== 'gaia' && pl !== 'proto' && pl !== 'asteroid') continue;
+      if (pl === 'asteroid' && noGaiaformer) continue;
+    }
+    const recover = cell.planet === 'gaia' && cell.gaiaformerOf === idx;
+    if (!recover && minDistanceToAny(state.map, sources, key) > maxDist) continue;
+    const t = computeMineTargetWithContext(state, idx, key, undefined, sources, range);
     if (t !== null && canAfford(p, t)) {
       out.push({ type: 'build-mine', hex: key });
     }

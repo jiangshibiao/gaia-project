@@ -15,9 +15,21 @@ export function hexKey(h: Hex): HexKey {
   return `${h.q},${h.r}`;
 }
 
+const packedCoords = new Map<HexKey, number>();
+
 export function parseHexKey(k: HexKey): Hex {
-  const [q, r] = k.split(',').map(Number);
-  return { q: q as number, r: r as number };
+  const packed = packedCoords.get(k);
+  if (packed !== undefined) {
+    return { q: (packed >> 16) - 512, r: (packed & 0xffff) - 512 };
+  }
+  const comma = k.indexOf(',');
+  const q = Number(k.slice(0, comma));
+  const r = Number(k.slice(comma + 1));
+  if (Number.isInteger(q) && Number.isInteger(r) && q >= -512 && q < 512 && r >= -512 && r < 512) {
+    if (packedCoords.size >= 8192) packedCoords.clear();
+    packedCoords.set(k, ((q + 512) << 16) | (r + 512));
+  }
+  return { q, r };
 }
 
 export function hexS(h: Hex): number {

@@ -18,8 +18,10 @@ import {
   ROUND_SCORING,
   TECH_TILES,
   applyAction,
+  cloneState,
   colonizedHexes,
   countUnits,
+  mapKeys,
   mapNeighbors,
   minDistanceToAny,
   rangeOf,
@@ -43,6 +45,7 @@ import {
   type SpecialActionId,
   type TechTileId,
   type TechTrigger,
+  powerTokensInCycle,
 } from '@gaia/engine';
 import { evalCtx, type EvalCtx } from './context.js';
 import { advancedTrackFit, trackContextValue } from './track-synergy.js';
@@ -248,7 +251,7 @@ export function artifactResourceGain(ctx: EvalCtx, artifact: ArtifactId): Resour
   return cappedResourceGain(ctx, nominal);
 }
 
-/** 检视圣器按 I→II→III、III 区脑石最后弃豆的机会成本；脑石只移回 I 区，不当三点花费。 */
+/** 检视圣器按 I→II→III、最后弃脑石的顺序计价。 */
 export function artifactPowerCost(ctx: EvalCtx): number {
   const p = ctx.me;
   let rest = INSPECT_ARTIFACT_COST_POWER;
@@ -260,9 +263,9 @@ export function artifactPowerCost(ctx: EvalCtx): number {
   rest -= bowl3;
   const R = ctx.cfg.resources;
   let cost = (bowl1 + bowl2) * R.powerToken + bowl3 * R.spendPower;
-  if (rest > 0 && p.power.brainstone !== 'none') {
+  if (rest > 0 && p.power.brainstone !== 'none' && p.power.brainstone !== 'gaia') {
     rest -= 1;
-    if (p.power.brainstone === 'bowl3') cost += R.spendPower;
+    cost += p.power.brainstone === 'bowl3' ? 3 * R.spendPower : R.powerToken;
   }
   return cost + rest * 3 * R.chargePower;
 }
@@ -298,7 +301,7 @@ export function shipUnlockValue(ctx: EvalCtx, ship: ShipId): number {
         bestArtifact = Math.max(bestArtifact, value);
       }
       const p = ctx.me;
-      const tokens = p.power.bowl1 + p.power.bowl2 + p.power.bowl3 + (p.power.brainstone !== 'none' ? 1 : 0);
+      const tokens = powerTokensInCycle(p, ctx.state.config.powerTokenRules);
       const readiness = Math.min(1, tokens / INSPECT_ARTIFACT_COST_POWER);
       v += Math.max(0, bestArtifact - artifactPowerCost(ctx)) * 0.35 * readiness * timeMult;
       break;
@@ -416,7 +419,8 @@ const ADV_SLOT_TRACKS: readonly ResearchTrack[] = ['terra', 'nav', 'int', 'gaia'
 export function techOutletReadiness(ctx: EvalCtx): number {
   const p = ctx.me;
   let hasUpgrade = false;
-  for (const hex of Object.values(ctx.state.map)) {
+  for (const key of mapKeys(ctx.state.map)) {
+    const hex = ctx.state.map[key]!;
     const building = hex.building;
     if (building?.player !== ctx.seat) continue;
     if (building.type === 'ts') {
@@ -444,7 +448,8 @@ export function techOutletReadiness(ctx: EvalCtx): number {
   let readiness = hasUpgrade ? 0.65 : 0.3;
   if (ctx.cfg.tech.outletDiscount === 0) return readiness;
   const ratio = (value: number, cost: number): number => Math.min(1, value / cost);
-  for (const hex of Object.values(ctx.state.map)) {
+  for (const key of mapKeys(ctx.state.map)) {
+    const hex = ctx.state.map[key]!;
     const building = hex.building;
     if (building?.player !== ctx.seat) continue;
     if (building.type === 'ts') {
@@ -581,6 +586,9 @@ export function researchLevelValue(
   if (eff === undefined) return 0;
   const cfg = ctx.cfg.research;
   let v = eff.once !== undefined ? gainValue(ctx, eff.once) : 0;
+  if (cfg.baltaksMachineIncome && ctx.variant === 'lostFleet' && ctx.me.faction === 'baltaks' && eff.once?.gaiaformer) {
+    v += incomeNpv(ctx, { qic: eff.once.gaiaformer }) * cfg.incomeMult;
+  }
   const income = researchIncomeAt(ctx.state, track, newLevel);
   const prev = researchIncomeAt(ctx.state, track, newLevel - 1);
   v += ((income !== undefined ? incomeNpv(ctx, income) : 0) - (prev !== undefined ? incomeNpv(ctx, prev) : 0)) * cfg.incomeMult;
@@ -617,7 +625,9 @@ export function researchLevelValue(
     const covered = new Set(ctx.me.advTechTiles.map((t) => t.covers));
     const hasCover = gainingCover || ctx.me.techTiles.some((t) => !covered.has(t));
     const readiness = (hasFlip ? 1 : 0.6) * (hasCover ? 1 : 0.7);
-    const outletMult = 1 - ctx.cfg.tech.outletDiscount * (1 - techOutletReadiness(ctx));
+    const outletMult = newLevel === 4 || cfg.advancedApproachMult !== 0
+      ? 1 - ctx.cfg.tech.outletDiscount * (1 - techOutletReadiness(ctx))
+      : 1;
     if (newLevel === 4) {
       v += advTechTileValue(ctx, tile) * ctx.cfg.tech.unlockMult * readiness * outletMult * advancedTrackFit(ctx, tile, track);
     } else if (cfg.advancedApproachMult !== 0) {
@@ -709,7 +719,7 @@ function tech3FederationValue(ctx: EvalCtx, enabled: boolean): number {
   });
   if (!affected) return 0;
   const before = fewestFederationSatellites(ctx.state, ctx.seat);
-  const next = structuredClone(ctx.state);
+  const next = cloneState(ctx.state);
   const p = next.players[ctx.seat]!;
   if (enabled && !p.techTiles.includes('tech3')) p.techTiles.push('tech3');
   if (!enabled) p.techTiles = p.techTiles.filter((id) => id !== 'tech3');
@@ -728,7 +738,7 @@ export function sourceTech3Value(ctx: EvalCtx, source?: Action): number {
   if (source.to !== 'pi' && source.to !== 'ac1' && source.to !== 'ac2') return 0;
   try {
     const next = applyAction(ctx.state, source, { assumeLegal: true });
-    const without = structuredClone(next);
+    const without = cloneState(next);
     without.players[ctx.seat]!.techTiles = without.players[ctx.seat]!.techTiles.filter((id) => id !== 'tech3');
     const before = fewestFederationSatellites(without, ctx.seat);
     const after = fewestFederationSatellites(next, ctx.seat);
@@ -901,7 +911,7 @@ function passSpecialValue(ctx: EvalCtx, id: BoosterId, evaluate: (ctx: EvalCtx, 
   }
   const cached = byBooster.get(id);
   if (cached !== undefined) return cached;
-  const state = structuredClone(ctx.state);
+  const state = cloneState(ctx.state);
   state.players[ctx.seat]!.booster = id;
   state.players[ctx.seat]!.specialUsed = state.players[ctx.seat]!.specialUsed.filter((used) => used !== special);
   const nextCtx = evalCtx(state, ctx.seat, ctx.cfg);

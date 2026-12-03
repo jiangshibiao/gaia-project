@@ -1,11 +1,11 @@
 /**
  * 收入充能顺序决策（pending income-order）：
- * 触发 = 收入同时含 token 与充能、充能 > II 区 token（顺序有实际影响）且无法转满；
- * 顺序无意义（≤ II 区）或加完 token 可转满时自动结算；
+ * 触发 = 收入同时含 token 与充能、充能 > I 区 token 且加完 token 后无法转满；
+ * 其余情况按 tokens-first 自动结算；
  * 旧日志/失同步场景下遗留待决由后续非 income-order 行动自动冲刷（tokens-first）。
  */
 import { describe, expect, it } from 'vitest';
-import { applyAction, enumerateActions } from '../src/index.js';
+import { applyAction, enumerateActions, previewIncomeOrder, spendablePower } from '../src/index.js';
 import type { GameConfig, GameState } from '../src/index.js';
 import { actionPhase, flushIncome } from './helpers.js';
 
@@ -31,7 +31,7 @@ function bowls(s: GameState): [number, number, number] {
 }
 
 describe('收入充能顺序（income-order）', () => {
-  it('充能>II 区且无法转满 → 待决；两种顺序分布不同', () => {
+  it('充能超过 I 区豆数且加豆后无法转满时，两种顺序产生不同分布', () => {
     const s = rigIncome((x) => {
       x.players[0]!.power.bowl1 = 1;
       x.players[0]!.power.bowl2 = 1;
@@ -73,6 +73,20 @@ describe('收入充能顺序（income-order）', () => {
     // charge-first：II 4 个全转 III，token 后落 I 区
     const cf = flushIncome(applyAction(s, { type: 'income-order', order: 'charge-first' }));
     expect(bowls(cf)).toEqual([1, 0, 4]);
+  });
+
+  it('两种收入的预览与实际结算一致，预览不改动魔豆库存或统计', () => {
+    const state = rigIncome(s => {
+      Object.assign(s.players[0]!.power, { bowl1: 1, bowl2: 1, bowl3: 0 });
+    });
+    const p = state.players[0]!;
+    const before = structuredClone(p);
+    for (const order of ['tokens-first', 'charge-first'] as const) {
+      const estimate = previewIncomeOrder(p, 1, 4, order);
+      const after = applyAction(state, { type: 'income-order', order }).players[0]!;
+      expect(estimate).toEqual({ charged: order === 'tokens-first' ? 4 : 3, spendable: spendablePower(after) });
+    }
+    expect(p).toEqual(before);
   });
 
   it('加完 token 能转满 → 自动全推 III 不待决', () => {

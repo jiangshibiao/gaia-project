@@ -9,6 +9,7 @@ import {
   enumerateActions,
   FEDERATION_TOKENS,
   hexesWithin,
+  hexesWithinTwo,
   IllegalActionError,
   isValidMap,
   mapNeighbors,
@@ -146,6 +147,22 @@ describe('地图查询助手', () => {
     expect(minDistanceToAny(map, [k0], k0)).toBe(0);
     expect(minDistanceToAny(map, [k0, k1], k0)).toBe(0);
     expect(minDistanceToAny(map, [], k0)).toBe(Infinity);
+  });
+});
+
+describe('半径二地图邻域', () => {
+  it('在不同地图、边缘和有缺口的版图上与全图扫描逐格一致', () => {
+    const base = newGame(CONFIG_4P).map;
+    const sparse = { ...base };
+    const keys = Object.keys(base) as (keyof typeof base)[];
+    for (const [index, key] of keys.entries()) {
+      if (index % 3 === 0) delete sparse[key];
+    }
+    for (const center of keys) {
+      for (const map of [sparse, base]) {
+        expect(hexesWithinTwo(map, center).sort()).toEqual(hexesWithin(map, center, 2).sort());
+      }
+    }
   });
 });
 

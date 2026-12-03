@@ -10,13 +10,16 @@
  * - 升 L3 充能 3pw（data/research.ts 已并入各级 once.chargePower）。
  * - Terraforming L5：拿 board.terraformingL5Token（绿面、立即得奖励、算组建
  *   联邦——触发 onFederationFormed 计分；标记 origin 记 fromTerraformingL5）。
- * - Navigation L5：lostPlanetHex 放 Lost Planet（可达空格 = 范围 4 内 empty hex，
+ * - Navigation L5：lostPlanetHex 放 Lost Planet（可达空格 = 按 L5 基本射程及未覆盖的射程片，
  *   可 qic 补程 1q=+2 格——可达性同建矿，枚举算最小补程、apply 重算扣费；
  *   不放矿结构、放 1 卫星标记、算殖民的独立星球类型；触发 onMine 计分与对手充能）。
  */
 import { IllegalActionError } from '../errors.js';
+import { mapKeys } from '../map.js';
 import type {
   Action,
+  BuildingType,
+  TechTileId,
   ChargeOffer,
   FederationTokenId,
   GameState,
@@ -24,20 +27,37 @@ import type {
   PlayerState,
   ResearchTrack,
 } from '../types.js';
-import type { HexKey } from '../hex.js';
-import { minDistanceToAny } from '../map.js';
+import { hexDistance, parseHexKey, type Hex, type HexKey } from '../hex.js';
 import { RESEARCH_TRACKS } from '../data/research.js';
 import { FEDERATION_TOKENS } from '../data/federations.js';
 import { addVp, applyGain, gainResources, player, spendResources } from '../state.js';
 import { onFederationFormed, onMineBuilt, onResearchAdvance } from '../triggers.js';
-import { makeChargeOffers } from './charge.js';
-import { rangeSources } from './mine.js';
+import { grantActionCharge, makeChargeOffers } from './charge.js';
+import { hasRangeTech, rangeSources } from './mine.js';
+import { addBuildingToNearbyFederation } from './federation.js';
+import { TECH_TILES } from '../data/techs.js';
 import { countUnits } from '../score.js';
 
 const TRACK_ORDER: readonly ResearchTrack[] = ['terra', 'nav', 'int', 'gaia', 'eco', 'sci'];
 
-/** Lost Planet 放置射程（nav L5 的 range 4）。 */
-const LOST_PLANET_RANGE = 4;
+interface LostPlanetSource {
+  techTile?: TechTileId | null;
+  coverTechTile?: TechTileId;
+  to?: BuildingType;
+  qicCost?: number;
+}
+
+/** 在放置失落星的一刻，拿板行动已经付款、学院已落地、所选科技片已生效。 */
+export function lostPlanetAccess(state: GameState, idx: PlayerIndex, source?: LostPlanetSource): { range: number; qic: number } {
+  const p = state.players[idx]!;
+  const base = RESEARCH_TRACKS.nav.levels[4].range!;
+  if (state.config.lostPlanetRules !== 'standard') return { range: base, qic: p.resources.qic };
+  const active = source?.coverTechTile !== 'techlf2' && (source?.techTile === 'techlf2' || hasRangeTech(p));
+  const effect = source?.techTile == null ? undefined : TECH_TILES[source.techTile].effect;
+  const qicAsOre = p.faction === 'gleens' && p.buildings.ac2 > 0 && source?.to !== 'ac2';
+  const gain = effect?.kind === 'once' && !qicAsOre ? effect.gain?.qic ?? 0 : 0;
+  return { range: base + Number(active), qic: p.resources.qic - (source?.qicCost ?? 0) + gain };
+}
 
 /** 玩家可翻的绿面联邦标记 id（去重）。 */
 export function flippableTokenIds(p: PlayerState): FederationTokenId[] {
@@ -47,20 +67,28 @@ export function flippableTokenIds(p: PlayerState): FederationTokenId[] {
   return [...new Set(ids)];
 }
 
-/** Lost Planet 候选格与最小 qic 补程：empty、无建筑/卫星/飞船格，范围 4 + qic 补程内。 */
-export function lostPlanetCandidates(state: GameState, idx: PlayerIndex): { hex: HexKey; qic: number }[] {
-  const p = state.players[idx]!;
-  const sources = rangeSources(state, idx);
+function lostPlanetQicCost(state: GameState, key: HexKey, sources: readonly Hex[], range: number): number | null {
+  const hex = state.map[key];
+  if (hex?.planet !== 'empty' || hex.building !== undefined || hex.satelliteOf !== undefined || hex.ship !== undefined ||
+      sources.length === 0) return null;
+  const target = parseHexKey(key);
+  let distance = Infinity;
+  for (const source of sources) {
+    distance = Math.min(distance, hexDistance(source, target));
+    if (distance <= range) return 0;
+  }
+  return Number.isFinite(distance) ? Math.ceil((distance - range) / 2) : null;
+}
+
+/** Lost Planet 候选格与最小 qic 补程：empty、无建筑/卫星/飞船格，在有效射程及 qic 补程内。 */
+export function lostPlanetCandidates(
+  state: GameState, idx: PlayerIndex, qicBudget = state.players[idx]!.resources.qic, range = lostPlanetAccess(state, idx).range,
+): { hex: HexKey; qic: number }[] {
+  const sources = rangeSources(state, idx).map(parseHexKey);
   const out: { hex: HexKey; qic: number }[] = [];
-  for (const [key, hex] of Object.entries(state.map)) {
-    if (hex.planet !== 'empty' || hex.building !== undefined || hex.satelliteOf !== undefined || hex.ship !== undefined) {
-      continue;
-    }
-    const need = minDistanceToAny(state.map, sources, key as HexKey) - LOST_PLANET_RANGE;
-    const qic = need > 0 ? Math.ceil(need / 2) : 0;
-    if (p.resources.qic >= qic) {
-      out.push({ hex: key as HexKey, qic });
-    }
+  for (const hex of mapKeys(state.map)) {
+    const qic = lostPlanetQicCost(state, hex, sources, range);
+    if (qic !== null && qicBudget >= qic) out.push({ hex, qic });
   }
   return out;
 }
@@ -91,7 +119,7 @@ export function legalResearchAdvances(
   state: GameState,
   idx: PlayerIndex,
   tracks: readonly ResearchTrack[],
-  opts?: { allowLevel5?: boolean; flipTokens?: FederationTokenId[] },
+  opts?: { allowLevel5?: boolean; flipTokens?: FederationTokenId[] } & LostPlanetSource,
 ): ResearchAdvanceChoice[] {
   const p = state.players[idx]!;
   const allowL5 = opts?.allowLevel5 !== false;
@@ -110,17 +138,19 @@ export function legalResearchAdvances(
       out.push({ track });
       continue;
     }
-    if (!allowL5 || state.board.researchLevel5[track] !== undefined) {
+    if (!allowL5 || flipPool.length === 0 || state.board.researchLevel5[track] !== undefined) {
       continue;
     }
-    for (const tokenId of flipPool) {
-      if (track === 'nav') {
-        for (const c of lostPlanetCandidates(state, idx)) {
+    if (track === 'nav') {
+      const access = lostPlanetAccess(state, idx, opts);
+      const candidates = lostPlanetCandidates(state, idx, access.qic, access.range);
+      for (const tokenId of flipPool) {
+        for (const c of candidates) {
           out.push({ track, flipToken: tokenId, lostPlanetHex: c.hex });
         }
-      } else {
-        out.push({ track, flipToken: tokenId });
       }
+    } else {
+      for (const tokenId of flipPool) out.push({ track, flipToken: tokenId });
     }
   }
   return out;
@@ -128,17 +158,20 @@ export function legalResearchAdvances(
 
 /** 放置 Lost Planet（nav L5；原地修改，含 qic 补程扣费）；返回产生的充能邀约。 */
 function placeLostPlanet(state: GameState, idx: PlayerIndex, hexKey: HexKey | undefined): ChargeOffer[] {
-  const candidate = hexKey === undefined ? undefined : lostPlanetCandidates(state, idx).find((c) => c.hex === hexKey);
-  if (hexKey === undefined || candidate === undefined) {
+  const p = player(state, idx);
+  const qic = hexKey === undefined ? null : lostPlanetQicCost(
+    state, hexKey, rangeSources(state, idx).map(parseHexKey), lostPlanetAccess(state, idx).range,
+  );
+  if (hexKey === undefined || qic === null || !(p.resources.qic >= qic)) {
     throw new IllegalActionError('illegal-lost-planet', `非法 Lost Planet 放置格: ${String(hexKey)}`);
   }
-  const p = player(state, idx);
-  spendResources(p, { qic: candidate.qic });
+  spendResources(p, { qic });
   const hex = state.map[hexKey]!;
   hex.planet = 'lost';
   // 参考引擎把 Lost Planet 当作一个"矿"放置：不占卫星计数（data.satellites 不变），
   // satelliteOf 仅作归属标记（射程起点/充能 pv/联邦 pv 用）。
   hex.satelliteOf = idx;
+  if (state.config.lostPlanetRules === 'standard') addBuildingToNearbyFederation(state, idx, hexKey);
   p.lostPlanetPlaced = true;
   // 视为殖民（独立星球类型；不放矿结构、放 1 卫星标记作提示）。
   let newPlanetType = false;
@@ -165,14 +198,14 @@ function placeLostPlanet(state: GameState, idx: PlayerIndex, hexKey: HexKey | un
 }
 
 /**
- * 推进 1 级研究（原地修改）；返回产生的充能邀约（nav L5 Lost Planet）。
- * 调用方负责合并邀约并设置 pending。校验与 legalResearchAdvances 一致。
+ * 推进 1 级研究，返回自己的充能奖励及 Lost Planet 产生的对手邀约。
+ * 调用方合并本行动的待决，自己的充能先于对手邀约结算。
  */
 export function advanceResearchLevel(
   state: GameState,
   idx: PlayerIndex,
   choice: ResearchAdvanceChoice,
-): ChargeOffer[] {
+): { offers: ChargeOffer[]; charge: number } {
   const p = player(state, idx);
   const track = choice.track;
   if (trackAdvanceBlocked(p, track)) {
@@ -201,8 +234,9 @@ export function advanceResearchLevel(
   p.research[track] = newLevel;
 
   const effect = RESEARCH_TRACKS[track].levels[newLevel - 1]!;
+  const charge = effect.once?.chargePower ?? 0;
   if (effect.once !== undefined) {
-    applyGain(state, idx, effect.once);
+    applyGain(state, idx, { ...effect.once, chargePower: 0 });
   }
   // Gaia 轨 L5：每颗有建筑的 Gaia 星球额外 +vp。
   if (effect.vpPerGaiaPlanet !== undefined) {
@@ -224,7 +258,7 @@ export function advanceResearchLevel(
   // Navigation L5：放置 Lost Planet（可能产生充能邀约）。
   const offers = effect.placesLostPlanet === true ? placeLostPlanet(state, idx, choice.lostPlanetHex) : [];
   onResearchAdvance(state, idx, track);
-  return offers;
+  return { offers, charge };
 }
 
 /** 枚举 research 行动（4k 升 1 级）。 */
@@ -262,6 +296,7 @@ export function applyResearch(
   if (action.hex !== undefined) {
     choice.lostPlanetHex = action.hex;
   }
-  const offers = advanceResearchLevel(state, idx, choice);
+  const { offers, charge } = advanceResearchLevel(state, idx, choice);
   state.pending = offers.length > 0 ? { kind: 'charge', queue: offers } : null;
+  grantActionCharge(state, idx, charge);
 }

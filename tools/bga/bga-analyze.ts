@@ -10,6 +10,7 @@
 
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { bgaExplorationShip } from './component-ids.js';
 import { lostFleetEnabled } from './options.js';
 
 const CACHE = join(__dirname, '..', '..', 'reference', 'bga-cache');
@@ -42,13 +43,9 @@ interface GameStats {
   upgrades: number;
   researches: number;
   charges: number;
-  shipExplores: number; // LF 上船次数（事件名待确认，暂按关键词匹配）
+  shipExplores: number; // 本局行动中实际派出的穿梭机数量
   turns: number;
 }
-
-const BUILDING_NAMES: Record<string, string> = {
-  '1': 'gaiaformer', '2': 'gaiaformer?', '4': 'mine', '5': 'ts', '6': 'lab', '7': 'pi', '8': 'ac1', '9': 'ac2',
-};
 
 function analyzeOne(id: string): GameStats | null {
   const logPath = join(CACHE, 'logs', `${id}.json`);
@@ -102,9 +99,9 @@ function analyzeOne(id: string): GameStats | null {
         case 'notifyPass':
           s.turns++;
           break;
-        default:
-          // 行动编号按规则书口径：11=探索飞船、12=检视神器（其余 1-10 为研究板行动格）。
-          if (d.type === 'notifyAction' && d.args?.actionId === 11) s.shipExplores++;
+        case 'notifyGeneric':
+          if (bgaExplorationShip(d) !== undefined) s.shipExplores++;
+          break;
       }
     }
   }
@@ -138,7 +135,11 @@ function main(): void {
   console.log(`均分 ${avg((s) => s.scores.reduce((a, b) => a + b, 0) / Math.max(1, s.scores.length))} | 场均最高 ${avg((s) => s.maxScore)}`);
   console.log(`联邦/局 ${avg((s) => s.federations)} | 联邦/人 ${avg((s) => s.fedPerPlayer)}`);
   console.log(`盖亚计划/局 ${avg((s) => s.gaiaProjects)} | 建矿 ${avg((s) => s.builds)} | 升级 ${avg((s) => s.upgrades)} | 研究 ${avg((s) => s.researches)}`);
-  console.log(`充能接受 ${avg((s) => s.charges)} | 上船 ${avg((s) => s.shipExplores)}`);
+  console.log(`充能接受 ${avg((s) => s.charges)}`);
+  if (lfGames.length > 0) {
+    const explores = lfGames.reduce((sum, game) => sum + game.shipExplores, 0);
+    console.log(`LF 探索飞船 ${(explores / lfGames.length).toFixed(2)} 次/局（${lfGames.length} 局，共 ${explores} 次）`);
+  }
   if (args.includes('--csv')) {
     const head = 'tableId,lf,pc,maxElo,scores,feds,gaia,builds,upgrades,researches,charges,ships\n';
     const rows = all

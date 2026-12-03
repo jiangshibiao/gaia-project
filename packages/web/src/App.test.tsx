@@ -186,6 +186,7 @@ describe('<App> 路由', () => {
     const ws = renderInRoom(store);
     const game = gameFixture();
     const s = filterStateFor(game);
+    Object.assign(s.players[0]!.power, { bowl1: 1, bowl2: 0, brainstone: 'none' });
     s.pending = { kind: 'charge', queue: [{ player: 0, amount: 2, vpCost: 1 }] };
     act(() => {
       ws.emit({
@@ -196,12 +197,47 @@ describe('<App> 路由', () => {
         legalActions: [{ type: 'charge', amount: 2 }, { type: 'decline-charge' }],
       });
     });
+    expect(screen.getByTestId('charge-accept')).toHaveTextContent('充能（-1 分）');
     fireEvent.click(screen.getByTestId('charge-accept'));
     // 直接提交服务器，无确认闸门条
     const sent = ws.lastSent() as { type: string; action?: { type: string } };
     expect(sent.type).toBe('submit_action');
     expect(sent.action?.type).toBe('charge');
     expect(screen.queryByTestId('pending-commit-bar')).toBeNull();
+  });
+
+  it('塔克隆可从所有不同的被动充能结果中直接选定脑石位置', () => {
+    const { store } = storeSetup();
+    const ws = renderInRoom(store);
+    const game = gameFixture();
+    const p = game.players[0]!;
+    game.config.factions[0] = 'taklons';
+    p.faction = 'taklons';
+    p.buildings.pi = 0;
+    Object.assign(p.power, { bowl1: 0, bowl2: 1, bowl3: 0, brainstone: 'bowl2' });
+    game.pending = { kind: 'charge', queue: [{ player: 0, amount: 1, vpCost: 0 }] };
+    act(() => ws.emit({ type: 'snapshot', protocolVersion: PROTOCOL_VERSION, seq: 1,
+      state: filterStateFor(game), legalActions: enumerateActions(game, 0) }));
+    expect(screen.getAllByRole('button', { name: /豆 I\/II\/III/ })).toHaveLength(3);
+    fireEvent.click(screen.getByRole('button', { name: /1\/1\/0 · 脑石 III/ }));
+    expect(ws.lastSent()).toMatchObject({ type: 'submit_action', action: { type: 'charge', tokenAfterCharge: true, brainstoneFirst: true } });
+  });
+
+  it('自己的科技充能可以直接选择普通豆优先的结果', () => {
+    const { store } = storeSetup();
+    const ws = renderInRoom(store);
+    const game = gameFixture();
+    game.config.factions[0] = 'taklons';
+    const p = game.players[0]!;
+    p.faction = 'taklons';
+    Object.assign(p.power, { bowl1: 0, bowl2: 2, bowl3: 1, brainstone: 'bowl3' });
+    game.pending = { kind: 'brainstone-charge', player: 0,
+      alternative: { ...p.power, bowl2: 1, bowl3: 2, brainstone: 'bowl2' }, then: null };
+    act(() => ws.emit({ type: 'snapshot', protocolVersion: PROTOCOL_VERSION, seq: 1,
+      state: filterStateFor(game), legalActions: enumerateActions(game, 0) }));
+    expect(screen.getByRole('button', { name: '脑石 III · 豆 I/II/III：0/2/1' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '脑石 II · 豆 I/II/III：0/1/2' }));
+    expect(ws.lastSent()).toMatchObject({ type: 'submit_action', action: { type: 'brainstone-charge', destination: 'bowl2' } });
   });
 
   it('免费兑换/烧脑不走确认闸门：直接提交，无暂结条（后悔走整回合撤销）', () => {

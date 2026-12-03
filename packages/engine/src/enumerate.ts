@@ -15,6 +15,7 @@ import {
   enumeratePlaceInitialMine,
 } from './actions/setup-placement.js';
 import { enumerateFreeActions } from './actions/free.js';
+import { enumerateChargeResponses } from './actions/charge.js';
 import { enumerateBuildMine } from './actions/mine.js';
 import { enumerateResearch } from './actions/research.js';
 import { enumeratePass } from './actions/pass.js';
@@ -48,9 +49,14 @@ export function enumerateActions(state: GameState, player: PlayerIndex): Action[
   const pending = state.pending;
   if (pending !== null) {
     switch (pending.kind) {
+      case 'brainstone-charge':
+        return pending.player === player ? [
+          { type: 'brainstone-charge', destination: state.players[player]!.power.brainstone },
+          { type: 'brainstone-charge', destination: pending.alternative.brainstone },
+        ] : [];
       case 'charge':
         return pending.queue[0]?.player === player
-          ? [{ type: 'charge' }, { type: 'decline-charge' }]
+          ? enumerateChargeResponses(state, pending.queue[0])
           : [];
       case 'itars-gaia': {
         if (pending.player !== player) {

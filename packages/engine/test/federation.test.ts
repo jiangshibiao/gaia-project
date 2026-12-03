@@ -5,7 +5,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   applyAction,
+  createFederationQuote,
+  federationSatelliteBudget,
   mapNeighbors,
+  recordedGameConfig,
   enumerateFederationShapes,
   FEDERATION_TOKENS,
   type Action,
@@ -140,6 +143,18 @@ describe('form-federation 校验与结算', () => {
     const shapes = new Set(feds.map((a) => [...a.hexes].sort().join('|') + '#' + a.satellites.length));
     expect([...shapes].every((k) => k.endsWith('#1'))).toBe(true);
     const fed = feds.find((a) => a.token === 'fed1')!;
+    const quote = createFederationQuote();
+    expect(quote(state, 0)).toEqual({
+      satellites: 1, tokens: [...new Set(feds.map(a => a.token))],
+    });
+    const emptyBowls = structuredClone(state);
+    Object.assign(emptyBowls.players[0]!.power, { bowl1: 0, bowl2: 0, bowl3: 0 });
+    expect(quote(emptyBowls, 0)).toBeNull();
+    expect(quote(emptyBowls, 0, Infinity)).toEqual(quote(state, 0));
+    const differentMap = structuredClone(state);
+    delete differentMap.map[fed.hexes[0]!]!.building;
+    expect(quote(differentMap, 0, Infinity)).toBeNull();
+    expect(quote(differentMap, 0)).toBeNull();
     const bowlBefore = { ...state.players[0]!.power };
     const next = applyAction(state, fed);
     const p = next.players[0]!;
@@ -231,6 +246,142 @@ describe('种族差异', () => {
     expect(next.players[0]!.federationTokens.map((t) => t.id)).toContain('fed1');
   });
 
+  it('伊维茨空间站连接既有联邦和实验室后，可在下一手领取十四电力标记', () => {
+    const state = rig(s => {
+      s.map = {};
+      const buildings: BuildingType[] = ['pi', 'ac1', 'lab', 'ts', 'mine'];
+      for (const [q, type] of buildings.entries()) {
+        const h: HexKey = `${q},0`;
+        s.map[h] = { sector: '1', planet: 'oxide', deepSpace: false, federations: [0], building: { type, player: 0 } };
+      }
+      s.map['5,0'] = { sector: '1', planet: 'empty', deepSpace: false, federations: [1], satelliteOf: 1 };
+      s.map['6,0'] = { sector: '1', planet: 'oxide', deepSpace: false, federations: [], building: { type: 'lab', player: 0 } };
+      const p = s.players[0]!;
+      p.buildings.pi = 0;
+      p.resources.qic = 0;
+      p.federationTokens = [{ id: 'fed4', flipped: false }, { id: 'fed2', flipped: true, fromTerraformingL5: true }];
+      s.passedPlayers = [1];
+    }, { ...CONFIG_2P, factions: ['ivits', 'terrans'] });
+    const station: Action = { type: 'special-action', action: 'ivits-sp', payload: { hex: '5,0' } };
+    const legacy = structuredClone(state);
+    legacy.config.ivitsFederationRules = 'legacy';
+    expect(legalOf(legacy)).not.toContainEqual(station);
+    const shared = structuredClone(state);
+    shared.map['5,0']!.federations.push(0);
+    expect(legalOf(shared)).not.toContainEqual(station);
+    const occupied = applyAction(state, station);
+    expect(occupied.map['5,0']!.federations).toEqual([1, 0]);
+    expect(occupied.map['5,0']!.satelliteOf).toBe(1);
+    expect(occupied.map['6,0']!.federations).toEqual([0]);
+    expect(occupied.players[0]!.federationTokens).toHaveLength(2);
+    expect(occupied.players[0]!.resources.qic).toBe(0);
+
+    const ready = applyAction(occupied, { type: 'confirm-turn' });
+    const old = structuredClone(ready);
+    old.config.ivitsFederationRules = 'legacy';
+    const quote = createFederationQuote();
+    expect(quote(old, 0, 0)).toBeNull();
+    expect(quote(ready, 0, 0)?.satellites).toBe(0);
+    const fed = fedsOf(ready).find(a => a.token === 'fed4')!;
+    expect(fed.satellites).toEqual([]);
+    expect(fed.hexes).toEqual(['0,0', '1,0', '2,0', '3,0', '4,0', '5,0', '6,0']);
+    const next = applyAction(ready, fed);
+    expect(next.players[0]!.federationTokens).toHaveLength(3);
+    expect(next.players[0]!.resources.qic).toBe(0);
+    expect(quote(next, 0, 0)).toBeNull();
+  });
+
+  it('伊维茨已有十四电力时，远处的矿无需再花 QIC 连入', () => {
+    const state = rig(s => {
+      s.map = {};
+      const buildings: BuildingType[] = ['pi', 'ac1', 'ac2', 'lab', 'ts', 'mine'];
+      for (const [q, type] of buildings.entries()) {
+        s.map[`${q},0`] = { sector: '1', planet: 'oxide', deepSpace: false, federations: [0], building: { type, player: 0 } };
+      }
+      s.map['6,0'] = { sector: '1', planet: 'empty', deepSpace: false, federations: [] };
+      s.map['7,0'] = { sector: '1', planet: 'oxide', deepSpace: false, federations: [], building: { type: 'mine', player: 0 } };
+      s.players[0]!.federationTokens = [{ id: 'fed4', flipped: false }];
+      s.players[0]!.resources.qic = 1;
+    }, { ...CONFIG_2P, factions: ['ivits', 'terrans'] });
+    const shapes = enumerateFederationShapes(state, 0);
+    expect(shapes).toHaveLength(1);
+    expect(shapes[0]!.satellites).toEqual([]);
+    expect(shapes[0]!.planets).not.toContain('7,0');
+    const old = structuredClone(state);
+    old.config.ivitsFederationRules = 'legacy';
+    const prior = fedsOf(old).find(a => a.token === 'fed4')!;
+    expect(prior.satellites).toEqual(['6,0']);
+    expect(applyAction(old, prior).players[0]!.resources.qic).toBe(0);
+  });
+
+  function ivitsExtensionBoard(cells: [HexKey, BuildingType | null][]): GameState {
+    return rig(s => {
+      s.map = {};
+      const buildings: BuildingType[] = ['pi', 'ac1', 'ts', 'ts', 'mine', 'mine'];
+      buildings.forEach((type, i) => {
+        s.map[`${i - 5},0`] = { sector: '1', planet: 'oxide', deepSpace: false, federations: [0], building: { type, player: 0 } };
+      });
+      for (const [h, type] of cells) {
+        s.map[h] = { sector: '1', planet: type && type !== 'sp' ? 'oxide' : 'empty', deepSpace: false, federations: [] };
+        if (type) put(s, h, type);
+      }
+      s.players[0]!.federationTokens = [{ id: 'fed4', flipped: false }];
+      s.players[0]!.resources.qic = 3;
+    }, { ...CONFIG_2P, factions: ['ivits', 'terrans'] });
+  }
+
+  it('伊维茨扩建：达到 14 电力的子集少用一颗卫星时，拒绝较贵报价；standard 旧局仍可重放', () => {
+    const state = ivitsExtensionBoard([['1,0', null], ['2,0', 'lab'], ['3,0', null], ['4,0', 'mine']]);
+    const old = structuredClone(state);
+    old.config.ivitsFederationRules = 'standard';
+    const costly = fedsOf(old).find(a => a.token === 'fed4' && a.satellites.length === 2)!;
+    expect(costly.hexes).toContain('4,0');
+    expect(applyAction(old, costly).players[0]!.resources.qic).toBe(1);
+    expect(() => applyAction(state, costly)).toThrow();
+    const choices = fedsOf(state).filter(a => a.token === 'fed4');
+    expect(choices).toHaveLength(1);
+    expect(choices[0]!.satellites).toEqual(['1,0']);
+    expect(choices[0]!.hexes).not.toContain('4,0');
+    expect(applyAction(state, choices[0]!).players[0]!.resources.qic).toBe(2);
+    const quote = createFederationQuote();
+    expect(quote(state, 0, 0)).toBeNull();
+    expect(quote(state, 0, 1)?.satellites).toBe(1);
+  });
+
+  it('伊维茨扩建：卫星旁的己方建筑整组入邦，相同坐标和费用只列一次', () => {
+    const state = ivitsExtensionBoard([['1,0', null], ['2,0', null], ['3,0', 'lab'], ['1,1', 'mine']]);
+    const old = structuredClone(state);
+    old.config.ivitsFederationRules = 'standard';
+    const missing = fedsOf(old).find(a => a.token === 'fed4' && !a.hexes.includes('1,1'))!;
+    expect(missing.satellites).toEqual(['1,0', '2,0']);
+    expect(() => applyAction(state, missing)).toThrow();
+    const choices = fedsOf(state).filter(a => a.token === 'fed4');
+    expect(choices).toHaveLength(1);
+    expect(choices[0]!.hexes).toEqual([...missing.hexes, '1,1'].sort());
+    expect(choices[0]!.satellites).toEqual(missing.satellites);
+    const next = applyAction(state, choices[0]!);
+    expect(next.map['1,1']!.federations).toEqual([0]);
+    expect(next.players[0]!.resources.qic).toBe(1);
+  });
+
+  it('伊维茨扩建：自己的空间站作为建筑免费接入，另一侧同价的扩建仍可选', () => {
+    const state = ivitsExtensionBoard([
+      ['1,0', null], ['2,0', 'sp'], ['3,0', null], ['4,0', 'lab'],
+      ['-6,0', null], ['-7,0', null], ['-8,0', 'lab'],
+    ]);
+    state.players[0]!.resources.qic = 2;
+    const options = fedsOf(state).filter(a => a.token === 'fed4');
+    expect(options).toHaveLength(2);
+    const station = options.find(a => a.hexes.includes('2,0'))!;
+    expect(station.satellites).toEqual(['1,0', '3,0']);
+    const other = options.find(a => a.hexes.includes('-8,0'))!;
+    expect(other.satellites).toEqual(['-6,0', '-7,0']);
+    const next = applyAction(state, station);
+    expect(next.map['2,0']!.satelliteOf).toBeUndefined();
+    expect(next.map['2,0']!.federations).toEqual([0]);
+    expect(next.players[0]!.resources.qic).toBe(0);
+  });
+
   it('ivits 首次联邦卫星付 1q 替代弃 power', () => {
     const config: GameConfig = { playerCount: 2, seed: 42, factions: ['ivits', 'lantids'], lostFleet: true };
     const state = rig((s) => {
@@ -254,6 +405,189 @@ describe('种族差异', () => {
 });
 
 describe('联邦子集合并枚举（3+ 分量）', () => {
+  it('三座互不相邻的建筑共享第四颗卫星，旧记录仍按原先的五颗重放', () => {
+    const state = rig(s => {
+      s.map = {};
+      const cells = ['4,3', '5,2', '6,1', '7,0', '7,1', '7,-1', '7,-2', '8,0', '8,-1', '8,-2'] as const;
+      for (const hex of cells) s.map[hex] = { sector: '1', planet: 'empty', deepSpace: false, federations: [] };
+      for (const [hex, type] of [['4,3', 'ts'], ['7,-2', 'pi'], ['8,0', 'lab']] as const) {
+        s.map[hex]!.planet = 'terra';
+        put(s, hex, type);
+      }
+      Object.assign(s.players[0]!.power, { bowl1: 5, bowl2: 0, bowl3: 0 });
+    });
+    const legacy = structuredClone(state);
+    legacy.config.federationRoutes = recordedGameConfig(CONFIG_2P).federationRoutes!;
+    const original = fedsOf(legacy).find(a => a.token === 'fed4')!;
+    expect(original.satellites).toHaveLength(5);
+    expect(applyAction(legacy, original).players[0]!.power.bowl1).toBe(0);
+
+    const affordable = fedsOf(state).find(a => a.token === 'fed4')!;
+    expect(affordable.satellites).toEqual(['5,2', '6,1', '7,-1', '7,0']);
+    expect(applyAction(state, affordable).players[0]!.power.bowl1).toBe(1);
+    const quote = createFederationQuote();
+    expect(quote(legacy, 0, 4)).toBeNull();
+    expect(quote(state, 0, 4)?.satellites).toBe(4);
+  });
+
+  function fiveGroups(): GameState {
+    return rig(s => {
+      s.map = {};
+      const cells: HexKey[] = ['8,-10', '9,-10', '10,-7', '10,-8', '10,-9', '10,-10',
+        '11,-8', '11,-9', '11,-10', '12,-8', '12,-10', '12,-7'];
+      for (const hex of cells) s.map[hex] = { sector: '1', planet: 'empty', deepSpace: false, federations: [] };
+      for (const [cell, type] of [['8,-10', 'mine'], ['10,-10', 'lab'], ['10,-7', 'mine'], ['12,-10', 'lab']] as const) {
+        s.map[cell]!.planet = 'terra';
+        put(s, cell, type);
+      }
+      s.map['12,-7']!.planet = 'lost';
+      s.map['12,-7']!.satelliteOf = 0;
+      s.players[0]!.lostPlanetPlaced = true;
+      Object.assign(s.players[0]!.power, { bowl1: 5, bowl2: 0, bowl3: 0 });
+    });
+  }
+
+  it('五个必需建筑群共用卫星，前版保存的六颗路线仍能按原价重放', () => {
+    const state = fiveGroups();
+    const prior = structuredClone(state);
+    prior.config.federationRoutes = 'standard';
+    const quote = createFederationQuote();
+    expect(quote(prior, 0, 5)).toBeNull();
+    prior.players[0]!.power.bowl1 = 6;
+    const priorAction = fedsOf(prior).find(a => a.token === 'fed4')!;
+    expect(priorAction.satellites).toHaveLength(6);
+    expect(applyAction(prior, priorAction).players[0]!.power.bowl1).toBe(0);
+    const current = structuredClone(prior);
+    current.config.federationRoutes = 'multi-group';
+    expect(() => applyAction(current, priorAction)).toThrow();
+    expect(quote(state, 0, 5)?.satellites).toBe(5);
+    const action = fedsOf(state).find(a => a.token === 'fed4')!;
+    expect(action.hexes).toEqual(['10,-10', '10,-7', '12,-10', '12,-7', '8,-10']);
+    expect(action.satellites).toHaveLength(5);
+    const next = applyAction(state, action);
+    expect(next.players[0]!.satellites).toBe(5);
+    expect(next.players[0]!.power.bowl1).toBe(0);
+  });
+
+  it('最短路线即使有并列也不能经过或紧贴未选的己方建筑群', () => {
+    const state = fiveGroups();
+    state.map['9,-8'] = { sector: '1', planet: 'terra', deepSpace: false, federations: [], building: { type: 'mine', player: 0 } };
+    const action = fedsOf(state).find(a => a.token === 'fed4' && a.hexes.length === 5 && !a.hexes.includes('9,-8'))!;
+    expect(action.satellites).toHaveLength(5);
+    expect(action.satellites).not.toContain('10,-8');
+    expect(action.satellites).not.toContain('10,-9');
+    expect(applyAction(state, action).map['9,-8']!.federations).toEqual([]);
+  });
+
+  it.each(['terrans', 'ivits'] as const)('已用卫星限制 %s 的实际支付和筹资后的报价', faction => {
+    const state = fiveGroups();
+    const p = state.players[0]!;
+    p.faction = faction;
+    p.resources.qic = 6;
+    p.satellites = 20;
+    const action = fedsOf(state).find(a => a.token === 'fed4')!;
+    expect(applyAction(state, action).players[0]!.satellites).toBe(25);
+    const short = structuredClone(state);
+    short.players[0]!.satellites = 21;
+    expect(federationSatelliteBudget(short, 0)).toBe(4);
+    expect(createFederationQuote()(short, 0, Infinity)).toBeNull();
+    expect(fedsOf(short)).toEqual([]);
+    expect(() => applyAction(short, action, { assumeLegal: true })).toThrow(/剩余卫星/);
+  });
+
+  it('十四个分量中能选出恰好七点的四组，并按真实卫星预算付款', () => {
+    const state = rig(s => {
+      s.map = {};
+      for (let q = 0; q <= 6; q++) {
+        s.map[`${q},0`] = { sector: '1', planet: q % 2 === 0 ? 'terra' : 'empty', deepSpace: false, federations: [] };
+      }
+      put(s, '0,0', 'ts');
+      put(s, '2,0', 'lab');
+      put(s, '4,0', 'ts');
+      put(s, '6,0', 'mine');
+      for (let j = 0; j < 10; j++) {
+        const hex: HexKey = `${j * 2},3`;
+        s.map[hex] = { sector: '2', planet: 'terra', deepSpace: false, federations: [] };
+        put(s, hex, j < 7 ? 'mine' : j < 9 ? 'lab' : 'ts');
+      }
+      Object.assign(s.players[0]!.power, { bowl1: 3, bowl2: 0, bowl3: 0 });
+    });
+    const options = fedsOf(state);
+    const action = options.find(a => a.token === 'fed4')!;
+    expect(action.hexes).toEqual(['0,0', '2,0', '4,0', '6,0']);
+    expect(action.satellites).toEqual(['1,0', '3,0', '5,0']);
+    expect(applyAction(state, action).players[0]!.power.bowl1).toBe(0);
+    expect(createFederationQuote()(state, 0, 2)).toBeNull();
+    const legacy = structuredClone(state);
+    legacy.config.federationRoutes = 'legacy';
+    expect(fedsOf(legacy)).toEqual([]);
+  });
+
+  it('分散建筑的联邦不能漏记紧贴新卫星的己方矿', () => {
+    const state = rig(s => {
+      s.map = {};
+      for (let q = 0; q <= 9; q++) {
+        s.map[`${q},0`] = { sector: '1', planet: q % 3 === 0 ? 'terra' : 'empty', deepSpace: false, federations: [] };
+      }
+      put(s, '0,0', 'ts');
+      put(s, '3,0', 'lab');
+      put(s, '6,0', 'ts');
+      put(s, '9,0', 'mine');
+      for (let j = 0; j < 10; j++) {
+        const hex: HexKey = j === 0 ? '1,1' : `${j * 2},4`;
+        s.map[hex] = { sector: '2', planet: 'terra', deepSpace: false, federations: [] };
+        put(s, hex, j < 7 ? 'mine' : j < 9 ? 'lab' : 'ts');
+      }
+      Object.assign(s.players[0]!.power, { bowl1: 6, bowl2: 0, bowl3: 0 });
+    });
+    const goals = ['0,0', '3,0', '6,0', '9,0'];
+    const original = fedsOf(state);
+    expect(original.some(a => a.hexes.join('|') === goals.join('|'))).toBe(false);
+    const isolated = structuredClone(state);
+    isolated.map['0,4'] = isolated.map['1,1']!;
+    delete isolated.map['1,1'];
+    expect(fedsOf(isolated).some(a => a.hexes.join('|') === goals.join('|') && a.satellites.length === 6)).toBe(true);
+  });
+
+  it('即使绕行不接触额外建筑，也不能多付卫星避开一座免费通行的矿', () => {
+    const state = rig(s => {
+      s.map = {};
+      const empty: HexKey[] = ['6,0', '8,0'];
+      for (let q = 0; q < 5; q++) empty.push(`${q},1`, `${q + 1},-1`);
+      for (const hex of empty) s.map[hex] = { sector: '1', planet: 'empty', deepSpace: false, federations: [] };
+      const buildings: [HexKey, BuildingType][] = [['0,0', 'ts'], ['5,0', 'ts'], ['7,0', 'lab'], ['9,0', 'mine'], ['2,1', 'mine']];
+      for (let j = 0; j < 9; j++) buildings.push([`${j * 2},5`, j < 6 ? 'mine' : j === 6 ? 'ts' : 'lab']);
+      for (const [hex, type] of buildings) {
+        s.map[hex] = { sector: '1', planet: 'terra', deepSpace: false, federations: [], building: { type, player: 0 } };
+      }
+      Object.assign(s.players[0]!.power, { bowl1: 7, bowl2: 0, bowl3: 0 });
+    });
+    const targets = '0,0|5,0|7,0|9,0';
+    expect(fedsOf(state).some(a => a.hexes.join('|') === targets)).toBe(false);
+    const emptyShortcut = structuredClone(state);
+    delete emptyShortcut.map['2,1']!.building;
+    expect(fedsOf(emptyShortcut).some(a => a.hexes.join('|') === targets && a.satellites.length === 7)).toBe(true);
+  });
+
+  it('五个星球的线路去掉绕路格后，保留连接两端的五颗必要卫星', () => {
+    const state = rig(s => {
+      s.map = {};
+      for (let q = -3; q <= 3; q++) {
+        for (let r = -3; r <= 3; r++) {
+          if (Math.abs(q + r) <= 3) {
+            s.map[`${q},${r}`] = { sector: '1', planet: 'empty', deepSpace: false, federations: [] };
+          }
+        }
+      }
+      for (const hex of ['-3,0', '-2,3', '-1,0', '1,1', '2,1', '3,-2'] as const) {
+        s.map[hex]!.planet = 'terra';
+        put(s, hex, hex === '-1,0' || hex === '2,1' ? 'ts' : 'mine');
+      }
+    });
+    const shape = enumerateFederationShapes(state, 0).find(s => s.planets.length === 5 && !s.planets.includes('-3,0'));
+    expect(shape?.satellites.slice().sort()).toEqual(['-1,1', '-1,2', '0,2', '2,0', '3,-1']);
+  });
+
   /**
    * 三分量部分合并回归：分量 ac2+mine(4) / ts(2) / mine(1) 两两合并均不达标
    * （4+2=6、4+1=5），但三分量合并 4+2+1=7 合法——只做两两/全体合并会漏掉它。
@@ -357,6 +691,49 @@ describe('联邦子集合并枚举（3+ 分量）', () => {
     first[0]!.planets.push(first[0]!.planets[0]!);
     first[0]!.satellites.push(first[0]!.planets[0]!);
     expect(enumerateFederationShapes(state, 0)).toEqual(second);
+  });
+
+  it('拓扑缓存跨免费兑换新状态共享结果，并按地图变更与种族门槛正确隔离', () => {
+    const state = rig((s) => {
+      clearBuildings(s);
+      const { x, e, y } = findBridge(s);
+      for (const k of [x, e, y]) {
+        delete s.map[k]!.ship;
+        delete s.map[k]!.satelliteOf;
+      }
+      s.map[e]!.planet = 'empty';
+      s.map[x]!.planet = 'terra';
+      s.map[y]!.planet = 'terra';
+      put(s, x, 'pi');
+      put(s, y, 'ac1');
+      s.players[0]!.power.bowl3 = 2;
+    });
+    const sixPv = enumerateFederationShapes(state, 0);
+    expect(sixPv).toEqual([]);
+
+    const afterFree = applyAction(state, { type: 'free-conversion', conversion: 'pw1-c' });
+    expect(afterFree).not.toBe(state);
+    expect(enumerateFederationShapes(afterFree, 0)).toEqual(sixPv);
+
+    const xenos = structuredClone(state);
+    xenos.players[0]!.faction = 'xenos';
+    xenos.players[0]!.buildings.pi = 0;
+    const xenosShapes = enumerateFederationShapes(xenos, 0);
+    expect(xenosShapes).toHaveLength(1);
+    expect(xenosShapes[0]!.satellites).toHaveLength(1);
+    xenosShapes[0]!.planets.push('0,0');
+    expect(enumerateFederationShapes(xenos, 0)[0]!.planets).toHaveLength(2);
+
+    const sevenPv = structuredClone(afterFree);
+    const acHex = (Object.keys(sevenPv.map) as HexKey[]).find(k => sevenPv.map[k]!.building?.type === 'ac1')!;
+    const neighbor = mapNeighbors(sevenPv.map, acHex).find(h => sevenPv.map[h]!.building === undefined && sevenPv.map[h]!.planet !== 'empty')!;
+    delete sevenPv.map[neighbor]!.ship;
+    sevenPv.map[neighbor]!.planet = 'terra';
+    put(sevenPv, neighbor, 'mine');
+    const upgraded = enumerateFederationShapes(sevenPv, 0);
+    expect(upgraded).toHaveLength(1);
+    expect(upgraded[0]!.planets).toHaveLength(3);
+    expect(enumerateFederationShapes(afterFree, 0)).toEqual([]);
   });
 
   it('极小性保留"桥"：分量在连通要道上（去掉后卫星变多），pv 富余也不算多余', () => {

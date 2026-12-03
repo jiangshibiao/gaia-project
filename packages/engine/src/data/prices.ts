@@ -74,6 +74,9 @@ export const BUILDING_POWER_VALUE: Record<BuildingType, number> = {
 /** 组建联邦所需最小总 power value（xenos PI 后为 6）。 */
 export const FEDERATION_MIN_POWER = 7;
 
+/** Number of satellite pieces in each player color. */
+export const SATELLITES_PER_PLAYER = 25;
+
 /** 升级 lab/学院立即拿 1 块科技板（一次性，非收入）。 */
 // ---------------------------------------------------------------------------
 // 研究板 power / qic 行动格（每格每轮全场 1 次）

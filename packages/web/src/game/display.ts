@@ -331,6 +331,8 @@ export function artifactName(id: ArtifactId): string {
 // 行动一句话描述（日志 / 候选列表）
 // ---------------------------------------------------------------------------
 
+export const POWER_AREA_NAMES = { bowl1: 'I', bowl2: 'II', bowl3: 'III', gaia: '盖亚区', none: '已移除' } as const;
+
 export function describeAction(action: Action): string {
   switch (action.type) {
     case 'build-mine':
@@ -381,7 +383,9 @@ export function describeAction(action: Action): string {
     case 'choose-booster':
       return `选择起始助推器「${boosterName(action.booster)}」`;
     case 'charge':
-      return '接受充能';
+      return ['接受充能', action.brainstoneFirst && '同区先移脑石', action.tokenAfterCharge && '充能后拿豆'].filter(Boolean).join(' · ');
+    case 'brainstone-charge':
+      return `充能后脑石在 ${POWER_AREA_NAMES[action.destination]} 区`;
     case 'decline-charge':
       return '放弃充能';
     case 'itars-gaia-tech':

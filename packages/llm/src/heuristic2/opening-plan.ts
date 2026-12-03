@@ -29,8 +29,12 @@ export function openingPlanApplies(state: GameState, onlyWithFederationScoring =
     (!onlyWithFederationScoring || state.board.roundScoring.includes('score4'));
 }
 
-function nextBuilding(player: PlayerState, id: OpeningPlanId): 'mine' | UpgradeBuilding | null {
-  if (id === 'mine-spread') return 8 - player.buildings.mine < 5 ? 'mine' : null;
+function nextBuilding(state: GameState, seat: PlayerIndex, id: OpeningPlanId): 'mine' | UpgradeBuilding | null {
+  const player = state.players[seat]!;
+  if (id === 'mine-spread') {
+    const placed = 8 - player.buildings.mine;
+    return placed < 5 ? 'mine' : null;
+  }
   if (id === 'planetary-institute-engine') return player.buildings.pi > 0 ? 'pi' : null;
   if (player.buildings.ac1 === 0 || player.buildings.ac2 === 0) return null;
   return player.buildings.ac1 > 0 ? 'ac1' : 'ac2';
@@ -49,7 +53,7 @@ function planProgress(state: GameState, seat: PlayerIndex, id: OpeningPlanId): n
 }
 
 function planComplete(state: GameState, seat: PlayerIndex, id: OpeningPlanId): boolean {
-  return nextBuilding(state.players[seat]!, id) === null;
+  return nextBuilding(state, seat, id) === null;
 }
 
 function planViable(state: GameState, seat: PlayerIndex, id: OpeningPlanId): boolean {
@@ -76,7 +80,7 @@ function cheapestUpgradeCost(state: GameState, seat: PlayerIndex, to: UpgradeBui
 }
 
 function planCost(state: GameState, seat: PlayerIndex, id: OpeningPlanId): { ore: number; credits: number } {
-  const next = nextBuilding(state.players[seat]!, id);
+  const next = nextBuilding(state, seat, id);
   if (next === null) return { ore: 0, credits: 0 };
   if (next === 'mine') return BUILDING_COST.mine;
   return cheapestUpgradeCost(state, seat, next);
@@ -142,7 +146,6 @@ export function selectOpeningPlan(
 }
 
 export function openingPlanBudget(state: GameState, seat: PlayerIndex, id: OpeningPlanId): { ore: number; credits: number } {
-  const player = state.players[seat]!;
   if (planComplete(state, seat, id)) return { ore: 0, credits: 0 };
   if (id === 'mine-spread') {
     const remaining = Math.max(0, Math.min(3, 5 - countUnits(state, seat, 'mine')));
@@ -155,7 +158,7 @@ export function openingPlanBudget(state: GameState, seat: PlayerIndex, id: Openi
   } else {
     if (countUnits(state, seat, 'ts') === 0) buildings.push('ts');
     if (countUnits(state, seat, 'lab') === 0) buildings.push('lab');
-    buildings.push(player.buildings.ac1 > 0 ? 'ac1' : 'ac2');
+    buildings.push(state.players[seat]!.buildings.ac1 > 0 ? 'ac1' : 'ac2');
   }
   return buildings.reduce((total, building) => {
     const cost = cheapestUpgradeCost(state, seat, building);
@@ -176,23 +179,45 @@ function reserveShortfall(state: GameState, seat: PlayerIndex, id: OpeningPlanId
   return Math.max(0, cost.ore - player.resources.ore) * 0.8 + Math.max(0, cost.credits - player.resources.credits) * 0.22;
 }
 
-export function openingPlanBonus(state: GameState, seat: PlayerIndex, id: OpeningPlanId, action: Action, productiveAlternative: boolean, includeEconomy = false): number {
+function measureOpeningPlan(state: GameState, seat: PlayerIndex, plan: OpeningPlanId, includeEconomy: boolean) {
+  return {
+    progress: planProgress(state, seat, plan),
+    complete: planComplete(state, seat, plan),
+    shortfall: reserveShortfall(state, seat, plan),
+    coverage: includeEconomy ? openingPlanBudgetCoverage(state, seat, plan) : 0,
+  };
+}
+
+function openingActionChange(
+  state: GameState, seat: PlayerIndex, plan: OpeningPlanId, action: Action,
+  before: ReturnType<typeof measureOpeningPlan>, includeEconomy: boolean,
+) {
   if (action.type === 'free-conversion' || action.type === 'burn' || action.type === 'charge' ||
-    action.type === 'decline-charge' || action.type === 'confirm-turn') return 0;
+    action.type === 'decline-charge' || action.type === 'confirm-turn') return null;
   let next: GameState;
   try {
     next = applyAction(state, action, { assumeLegal: true });
   } catch {
-    return 0;
+    return null;
   }
-  const before = assessOpeningPlan(state, seat, id);
-  const after = assessOpeningPlan(next, seat, id);
-  const reserveDelta = reserveShortfall(next, seat, id) - reserveShortfall(state, seat, id);
-  const economy = includeEconomy
-    ? (openingPlanBudgetCoverage(next, seat, id) - openingPlanBudgetCoverage(state, seat, id)) * 6
-    : 0;
-  return (after.progress - before.progress) * 14 - reserveDelta * 0.8 - Math.max(0, reserveDelta) * 1.6 +
-    (!before.complete && after.complete ? 4 : 0) - (action.type === 'pass' && productiveAlternative ? 8 : 0) + economy;
+  const after = measureOpeningPlan(next, seat, plan, includeEconomy);
+  const progress = after.progress - before.progress;
+  const shortfall = after.shortfall - before.shortfall;
+  return {
+    productive: action.type !== 'pass' && (progress > 0 || shortfall < 0),
+    bonus: progress * 14 - (shortfall * 0.8 + Math.max(0, shortfall) * 1.6) + (!before.complete && after.complete ? 4 : 0),
+    economy: (after.coverage - before.coverage) * 6,
+  };
+}
+
+function actionBonus(change: ReturnType<typeof openingActionChange>, passPenalty: boolean): number {
+  return change === null ? 0 : change.bonus - (passPenalty ? 8 : 0) + change.economy;
+}
+
+export function openingPlanBonus(state: GameState, seat: PlayerIndex, id: OpeningPlanId, action: Action, productiveAlternative: boolean, includeEconomy = false): number {
+  const before = measureOpeningPlan(state, seat, id, includeEconomy);
+  const change = openingActionChange(state, seat, id, action, before, includeEconomy);
+  return actionBonus(change, action.type === 'pass' && productiveAlternative);
 }
 
 export function adjustOpeningPlan(
@@ -206,23 +231,17 @@ export function adjustOpeningPlan(
   if (!openingPlanApplies(state, false)) return { plan: retained, scored: [...scored] };
   const plan = selectOpeningPlan(state, seat, retained, allowMineSpread);
   if (plan === null) return { plan, scored: [...scored] };
-  const productive = scored.some((candidate) => {
-    if (candidate.action.type === 'pass' || candidate.action.type === 'free-conversion' || candidate.action.type === 'burn') return false;
-    try {
-      const next = applyAction(state, candidate.action, { assumeLegal: true });
-      return planProgress(next, seat, plan) > planProgress(state, seat, plan) ||
-        reserveShortfall(next, seat, plan) < reserveShortfall(state, seat, plan);
-    } catch {
-      return false;
-    }
-  });
-  const bonuses = new Map(scored.map((candidate) => [
-    stableStringify(candidate.action),
-    openingPlanBonus(state, seat, plan, candidate.action, productive, includeEconomy),
-  ]));
+  const before = measureOpeningPlan(state, seat, plan, includeEconomy);
+  const evaluated = scored.map(candidate => ({
+    candidate,
+    change: openingActionChange(state, seat, plan, candidate.action, before, includeEconomy),
+  }));
+  const productive = evaluated.some(({ change }) => change?.productive);
   return {
     plan,
-    scored: scored.map((candidate) => ({ ...candidate, score: candidate.score + (bonuses.get(stableStringify(candidate.action)) ?? 0) }))
-      .sort((a, b) => b.score - a.score || stableStringify(a.action).localeCompare(stableStringify(b.action)) || a.index - b.index),
+    scored: evaluated.map(({ candidate, change }) => ({
+      ...candidate,
+      score: candidate.score + actionBonus(change, candidate.action.type === 'pass' && productive),
+    })).sort((a, b) => b.score - a.score || stableStringify(a.action).localeCompare(stableStringify(b.action)) || a.index - b.index),
   };
 }

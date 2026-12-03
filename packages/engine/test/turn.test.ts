@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 import {
   applyAction,
   BOOSTERS,
+  cashOutVp,
   FACTIONS,
   finalResourceVp,
   RESEARCH_TRACKS,
@@ -56,6 +57,28 @@ describe('pass 与回合推进', () => {
     expect(state.currentPlayerIdx).toBe(state.firstPlayer);
     expect(state.lastEvents).toContain('round-1-end');
     expect(state.lastEvents).toContain('round-2-start');
+  });
+
+  it('末轮结算估价与逐人 Pass 同分，支持并列、中立位及只收一次的 Pass 奖励', () => {
+    const state = actionPhase(CONFIG_2P);
+    state.round = 6;
+    state.board.finalScoring = ['structure', 'gaia'];
+    state.players[0]!.booster = 'booster6';
+    state.players[0]!.techTiles = ['tech1'];
+    state.players[0]!.advTechTiles = [{ id: 'advtech7', covers: 'tech1' }];
+    state.players[0]!.research.terra = 4;
+    const before = structuredClone(state);
+    // 两个玩家都只有两矿，在中立位之后平分第二和第三名 (12+6)/2。
+    const expected = state.players.map((_, i) => cashOutVp(state, i));
+    expect(expected[0]).toBe(state.players[0]!.vp + 2 + 1 + 9 + 8 + finalResourceVp(state.players[0]!));
+    expect(state).toEqual(before);
+    const passed = applyAction(state, { type: 'pass', booster: null });
+    expect(passed.players[0]!.vp).toBe(state.players[0]!.vp + 3);
+    expect(cashOutVp(passed, 0)).toBe(expected[0]);
+    const over = applyAction(passed, { type: 'pass', booster: null });
+    expect(over.phase).toBe('game-over');
+    expect(over.players.map(p => p.vp)).toEqual(expected);
+    expect(over.players.map((_, i) => cashOutVp(over, i))).toEqual(expected);
   });
 
   it('第 6 轮 pass 的 booster 必须为 null', () => {

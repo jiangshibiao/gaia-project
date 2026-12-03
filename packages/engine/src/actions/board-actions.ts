@@ -27,18 +27,19 @@ import type {
   SpecialActionId,
 } from '../types.js';
 import type { HexKey } from '../hex.js';
-import { minDistanceToAny } from '../map.js';
+import { mapKeys, minDistanceToAny } from '../map.js';
 import { BOARD_ACTIONS } from '../data/prices.js';
 import { TECH_TILES, ADV_TECH_TILES } from '../data/techs.js';
 import { FEDERATION_TOKENS } from '../data/federations.js';
 import { addVp, applyGain, gainResources, player, spendPower, spendResources, spendablePower } from '../state.js';
 import { countUnits } from '../score.js';
 import { onUpgrade } from '../triggers.js';
-import { applyBuildMine, computeMineTarget, rangeOf, rangeSources } from './mine.js';
+import { applyBuildMine, computeMineTarget, computeMineTargetWithContext, rangeOf, rangeSources } from './mine.js';
+import { addBuildingToNearbyFederation, usesStandardIvitsFederationRules } from './federation.js';
 import { applyGaiaProject, enumerateGaiaProject } from './gaia.js';
 import { applyTechTileChoice, enumerateTechTileChoices, settlePendingAfter, type TechTileChoice } from './tech.js';
 import { advanceResearchLevel, legalResearchAdvances, type ResearchAdvanceChoice } from './research.js';
-import { makeChargeOffers } from './charge.js';
+import { grantActionCharge, makeChargeOffers } from './charge.js';
 import {
   applyExploreShip,
   applyImmediateGaiaProject,
@@ -105,7 +106,7 @@ function usesRoundAbility(id: SpecialActionId): boolean {
 /** 特殊行动是否可用（持有 + 本轮未用）。 */
 function specialAvailable(state: GameState, idx: PlayerIndex, id: SpecialActionId): boolean {
   const p = state.players[idx]!;
-  if (!hasSpecialAction(state, idx, id)) {
+  if (!hasSpecialAction(state, idx, id) || (id === 'firaks-down' && p.buildings.ts <= 0)) {
     return false;
   }
   return usesRoundAbility(id) ? !p.roundAbilityUsed.includes(id) : !p.specialUsed.includes(id);
@@ -119,8 +120,10 @@ function specialAvailable(state: GameState, idx: PlayerIndex, id: SpecialActionI
 function mineTargetsWithFreeSteps(state: GameState, idx: PlayerIndex, freeSteps: number): HexKey[] {
   const p = state.players[idx]!;
   const out: HexKey[] = [];
-  for (const key of Object.keys(state.map) as HexKey[]) {
-    const t = computeMineTarget(state, idx, key, { freeTerraformSteps: freeSteps });
+  const sources = rangeSources(state, idx);
+  const range = rangeOf(p);
+  for (const key of mapKeys(state.map)) {
+    const t = computeMineTargetWithContext(state, idx, key, { freeTerraformSteps: freeSteps }, sources, range);
     if (t !== null && p.resources.ore >= t.ore && p.resources.credits >= t.credits && p.resources.qic >= t.qic) {
       out.push(key);
     }
@@ -158,7 +161,7 @@ export function enumerateBoardActions(state: GameState, idx: PlayerIndex): Actio
         }
         break;
       case 'gain-tech-tile':
-        for (const choice of enumerateTechTileChoices(state, idx)) {
+        for (const choice of enumerateTechTileChoices(state, idx, { qicCost: def.cost.qic ?? 0 })) {
           out.push({ type: 'qic-action', action: 'qic1', payload: payloadFromTechChoice(choice) });
         }
         break;
@@ -207,23 +210,26 @@ function payloadFromTechChoice(choice: TechTileChoice): ActionPayload {
   return payload;
 }
 
-/** Ivits 空间站候选格：可达（可 qic 补程）的空格（非星球、无建筑/卫星/飞船）。 */
-function spaceStationTargets(state: GameState, idx: PlayerIndex): { hex: HexKey; qic: number }[] {
-  const p = state.players[idx]!;
+function spaceStationCost(
+  state: GameState, idx: PlayerIndex, hex: HexKey, sources: HexKey[], range: number,
+): number | null {
+  const cell = state.map[hex];
+  if (!cell || cell.planet !== 'empty' || cell.building !== undefined || cell.ship !== undefined) return null;
+  // A space station may share an opponent's satellite, including on a multi-owner hex.
+  const blocked = usesStandardIvitsFederationRules(state)
+    ? cell.federations.includes(idx) || cell.satelliteOf === idx
+    : cell.satelliteOf !== undefined;
+  if (blocked) return null;
+  const distance = minDistanceToAny(state.map, sources, hex);
+  const qic = Math.max(0, Math.ceil((distance - range) / 2));
+  return qic <= state.players[idx]!.resources.qic ? qic : null;
+}
+
+/** 给伊维茨列出可放空间站的空格，补程费用用同一组射程起点计算。 */
+function spaceStationTargets(state: GameState, idx: PlayerIndex): HexKey[] {
   const sources = rangeSources(state, idx);
-  const range = rangeOf(p);
-  const out: { hex: HexKey; qic: number }[] = [];
-  for (const [key, hex] of Object.entries(state.map)) {
-    if (hex.planet !== 'empty' || hex.building !== undefined || hex.satelliteOf !== undefined || hex.ship !== undefined) {
-      continue;
-    }
-    const need = minDistanceToAny(state.map, sources, key as HexKey) - range;
-    const qic = need > 0 ? Math.ceil(need / 2) : 0;
-    if (p.resources.qic >= qic) {
-      out.push({ hex: key as HexKey, qic });
-    }
-  }
-  return out;
+  const range = rangeOf(state.players[idx]!);
+  return mapKeys(state.map).filter(hex => spaceStationCost(state, idx, hex, sources, range) !== null);
 }
 
 /** 特殊行动枚举。 */
@@ -250,27 +256,30 @@ export function enumerateSpecialActions(state: GameState, idx: PlayerIndex): Act
     }
   }
   if (specialAvailable(state, idx, 'ivits-sp')) {
-    for (const t of spaceStationTargets(state, idx)) {
-      push('ivits-sp', { hex: t.hex });
+    for (const hex of spaceStationTargets(state, idx)) {
+      push('ivits-sp', { hex });
     }
   }
   if (specialAvailable(state, idx, 'ambas-swap')) {
-    for (const [key, hex] of Object.entries(state.map)) {
+    for (const key of mapKeys(state.map)) {
+      const hex = state.map[key]!;
       if (hex.building?.type === 'mine' && hex.building.player === idx) {
-        push('ambas-swap', { hex: key as HexKey });
+        push('ambas-swap', { hex: key });
       }
     }
   }
   if (specialAvailable(state, idx, 'firaks-down')) {
-    for (const [key, hex] of Object.entries(state.map)) {
+    const advances = legalResearchAdvances(state, idx, TRACKS);
+    for (const key of mapKeys(state.map)) {
+      const hex = state.map[key]!;
       if (hex.building?.type !== 'lab' || hex.building.player !== idx) {
         continue;
       }
-      for (const adv of legalResearchAdvances(state, idx, TRACKS)) {
-        push('firaks-down', payloadFromResearchChoice(key as HexKey, adv));
+      for (const adv of advances) {
+        push('firaks-down', payloadFromResearchChoice(key, adv));
       }
       // 放弃升轨变体（参考 decline up；降级仍生效）
-      push('firaks-down', { hex: key as HexKey });
+      push('firaks-down', { hex: key });
     }
   }
   if (specialAvailable(state, idx, 'bescods-up')) {
@@ -291,7 +300,8 @@ export function enumerateSpecialActions(state: GameState, idx: PlayerIndex): Act
   }
   // moweyds-ring：放 Power Ring 到有己建筑且无环的星球。
   if (specialAvailable(state, idx, 'moweyds-ring')) {
-    for (const [key, hex] of Object.entries(state.map)) {
+    for (const key of mapKeys(state.map)) {
+      const hex = state.map[key]!;
       if (
         hex.building !== undefined &&
         hex.building.player === idx &&
@@ -300,7 +310,7 @@ export function enumerateSpecialActions(state: GameState, idx: PlayerIndex): Act
         hex.powerRing !== true &&
         hex.planet !== 'empty'
       ) {
-        push('moweyds-ring', { hex: key as HexKey });
+        push('moweyds-ring', { hex: key });
       }
     }
   }
@@ -318,7 +328,7 @@ export function enumerateSpecialActions(state: GameState, idx: PlayerIndex): Act
   }
   // boosterlf4：免费立即盖亚计划。
   if (specialAvailable(state, idx, 'boosterlf4')) {
-    for (const key of Object.keys(state.map) as HexKey[]) {
+    for (const key of mapKeys(state.map)) {
       if (computeImmediateGaiaTarget(state, idx, key) !== null) {
         push('boosterlf4', { hex: key });
       }
@@ -331,8 +341,10 @@ export function enumerateSpecialActions(state: GameState, idx: PlayerIndex): Act
 function rangeBoostTargets(state: GameState, idx: PlayerIndex, tempRange: number): ActionPayload[] {
   const p = state.players[idx]!;
   const out: ActionPayload[] = [];
-  for (const key of Object.keys(state.map) as HexKey[]) {
-    const t = computeMineTarget(state, idx, key, { tempRange });
+  const sources = rangeSources(state, idx);
+  const range = rangeOf(p) + tempRange;
+  for (const key of mapKeys(state.map)) {
+    const t = computeMineTargetWithContext(state, idx, key, { tempRange }, sources, range);
     if (t !== null && p.resources.ore >= t.ore && p.resources.credits >= t.credits && p.resources.qic >= t.qic) {
       out.push({ hex: key });
     }
@@ -428,7 +440,7 @@ export function applyBoardAction(
     }
     case 'gain-tech-tile': {
       const result = applyTechTileChoice(state, idx, techChoiceFromPayload(payload));
-      settlePendingAfter(state, idx, result.offers, { freeMine: result.freeMine });
+      settlePendingAfter(state, idx, result.offers, result);
       return;
     }
     case 'rescore-federation': {
@@ -505,10 +517,12 @@ export function applySpecialAction(
     case 'advtech13': {
       const eff =
         actionId === 'tech9' ? TECH_TILES['tech9'].effect : ADV_TECH_TILES[actionId].effect;
-      if (eff.gain !== undefined) {
-        applyGain(state, idx, eff.gain);
-      }
       state.pending = null;
+      if (eff.gain !== undefined) {
+        const { chargePower = 0, ...rest } = eff.gain;
+        applyGain(state, idx, rest);
+        grantActionCharge(state, idx, chargePower);
+      }
       return;
     }
     case 'ac2':
@@ -543,19 +557,20 @@ export function applySpecialAction(
       if (payload?.hex === undefined) {
         throw new IllegalActionError('missing-payload', 'ivits-sp 需要 payload.hex');
       }
-      const t = spaceStationTargets(state, idx).find((x) => x.hex === payload.hex);
-      if (t === undefined) {
+      const qic = spaceStationCost(state, idx, payload.hex, rangeSources(state, idx), rangeOf(p));
+      if (qic === null) {
         throw new IllegalActionError('illegal-space-station', `非法空间站格: ${payload.hex}`);
       }
-      spendResources(p, { qic: t.qic });
+      spendResources(p, { qic });
       state.map[payload.hex]!.building = { type: 'sp', player: idx };
       p.spaceStations += 1;
+      if (usesStandardIvitsFederationRules(state)) addBuildingToNearbyFederation(state, idx, payload.hex);
       state.pending = null;
       return;
     }
     case 'ambas-swap': {
       // 交换 PI 与一个 mine 的位置（无 vp/充能/触发）。
-      const piHex = (Object.keys(state.map) as HexKey[]).find(
+      const piHex = mapKeys(state.map).find(
         (k) => state.map[k]!.building?.type === 'pi' && state.map[k]!.building.player === idx,
       );
       const mineHex = payload?.hex;
@@ -592,9 +607,9 @@ export function applySpecialAction(
       if (payload.lostPlanetHex !== undefined) {
         choice.lostPlanetHex = payload.lostPlanetHex;
       }
-      const offers = [...advanceResearchLevel(state, idx, choice), ...buildingOffers];
+      const research = advanceResearchLevel(state, idx, choice);
       onUpgrade(state, idx, 'ts');
-      state.pending = offers.length > 0 ? { kind: 'charge', queue: offers } : null;
+      settlePendingAfter(state, idx, [...research.offers, ...buildingOffers], research);
       return;
     }
     case 'bescods-up': {
@@ -610,8 +625,8 @@ export function applySpecialAction(
       if (payload.lostPlanetHex !== undefined) {
         choice.lostPlanetHex = payload.lostPlanetHex;
       }
-      const offers = advanceResearchLevel(state, idx, choice);
-      state.pending = offers.length > 0 ? { kind: 'charge', queue: offers } : null;
+      const research = advanceResearchLevel(state, idx, choice);
+      settlePendingAfter(state, idx, research.offers, research);
       return;
     }
     case 'gleens-range': {

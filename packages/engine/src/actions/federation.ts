@@ -23,19 +23,25 @@
  * (b) 分量子集枚举（≤12 分量）：pv ≥ 阈值且**极小**（去掉任一分量即不达标，
  *     = "不得多用星球+卫星"），连通卫星取 Steiner 最少树（TM 启发式，
  *     路径共享格只计 1 颗，与参考引擎 spanningTree heuristic 同型）；
- * (c) 分量数 >12 时回退：两两合并 + 全体 MST（护栏防爆）。
+ * (c) 分量数 >12 时保留两两合并，并按剩余电力枚举必需分量组合；旧局只查两两和全体 MST。
  * 只做两两合并/全体 MST 会漏掉 3+ 分量部分合并解，故 (b) 必须枚举子集。
  */
 import { IllegalActionError } from '../errors.js';
 import type { Action, FederationTokenId, FreeMineOptions, GameState, PlayerIndex, PowerAreaAmounts } from '../types.js';
 import type { HexKey } from '../hex.js';
-import { mapNeighbors } from '../map.js';
+import { mapKeys, mapNeighbors } from '../map.js';
 import { FEDERATION_TOKENS } from '../data/federations.js';
-import { FEDERATION_MIN_POWER } from '../data/prices.js';
-import { addVp, applyGain, discardPowerTokens, discardPowerTokensFrom, gainPowerTokensToBowl3, player, spendResources } from '../state.js';
+import { FEDERATION_MIN_POWER, SATELLITES_PER_PLAYER } from '../data/prices.js';
+import { addVp, applyGain, discardPowerTokens, discardPowerTokensFrom, gainPowerTokensToBowl3, player, powerTokensInCycle, spendResources } from '../state.js';
 import { onFederationFormed } from '../triggers.js';
 import { buildingPowerValue } from './charge.js';
 import { settlePendingAfter } from './tech.js';
+import { federationRouteValidator } from './federation-distance.js';
+
+export function usesStandardIvitsFederationRules(state: GameState): boolean {
+  const rules = state.config.ivitsFederationRules;
+  return rules === 'standard' || rules === 'minimal-extensions';
+}
 
 /** 一个联邦形状（参与星球 + 新建卫星）。 */
 export interface FederationShape {
@@ -64,16 +70,16 @@ export function federationPvOf(state: GameState, idx: PlayerIndex, hexKey: HexKe
  * 非 gf 建筑落在与己联邦相邻的格时，其"建筑群"（新格 + 经己联邦格/联邦价值>0
  * 的己建筑格连通扩展）全部登记进该玩家的联邦。建矿/升级/空间站均走此路径。
  */
-export function addBuildingToNearbyFederation(state: GameState, idx: PlayerIndex, hexKey: HexKey): void {
+export function nearbyFederationAdditions(state: GameState, idx: PlayerIndex, hexKey: HexKey): HexKey[] {
   const hex = state.map[hexKey]!;
   if (hex.federations.includes(idx)) {
-    return;
+    return [];
   }
   const hasFederationNeighbor = mapNeighbors(state.map, hexKey).some((nb) =>
     state.map[nb]!.federations.includes(idx),
   );
   if (!hasFederationNeighbor) {
-    return;
+    return [];
   }
   const group = new Set<HexKey>([hexKey]);
   const queue = [hexKey];
@@ -89,11 +95,13 @@ export function addBuildingToNearbyFederation(state: GameState, idx: PlayerIndex
       }
     }
   }
-  for (const key of group) {
-    const h = state.map[key]!;
-    if (!h.federations.includes(idx)) {
-      h.federations.push(idx);
-    }
+  return [...group].filter(key => !state.map[key]!.federations.includes(idx));
+}
+
+export function addBuildingToNearbyFederation(state: GameState, idx: PlayerIndex, hexKey: HexKey): void {
+  for (const key of nearbyFederationAdditions(state, idx, hexKey)) {
+    const hex = state.map[key]!;
+    hex.federations = [...hex.federations, idx];
   }
 }
 
@@ -211,8 +219,8 @@ function satellitePath(
     prev.set(h, null);
     queue.push(h);
   }
-  while (queue.length > 0) {
-    const cur = queue.shift()!;
+  for (let head = 0; head < queue.length; head++) {
+    const cur = queue[head]!;
     if (target.has(cur)) {
       // 回溯路径，去掉两端星球格，剩下的即卫星格。
       const path: HexKey[] = [];
@@ -237,6 +245,52 @@ function satellitePath(
   return null;
 }
 
+/**
+ * 按起点组共享一次 BFS 计算组间最少卫星路径：他组非空格星球仅作终端叶子入队、不扩展邻边，
+ * 因此到达任一组首个节点的弹出顺序与 prev 回溯链与逐组调用 satellitePath 完全一致。
+ */
+function createGroupPairPath(
+  state: GameState,
+  groups: HexKey[][],
+  forbidden: Set<HexKey>,
+): (i: number, j: number) => HexKey[] | null {
+  const owner = new Map<HexKey, number>();
+  groups.forEach((group, id) => group.forEach(h => owner.set(h, id)));
+  const byRoot = new Map<number, { prev: Map<HexKey, HexKey | null>; hit: Map<number, HexKey> }>();
+  return (i, j) => {
+    let bfs = byRoot.get(i);
+    if (bfs === undefined) {
+      const from = groups[i]!;
+      const prev = new Map<HexKey, HexKey | null>();
+      const hit = new Map<number, HexKey>();
+      const queue: HexKey[] = [];
+      for (const h of from) {
+        prev.set(h, null);
+        queue.push(h);
+      }
+      for (let head = 0; head < queue.length; head++) {
+        const cur = queue[head]!;
+        const curGroup = owner.get(cur);
+        if (curGroup !== undefined && curGroup !== i && !hit.has(curGroup)) hit.set(curGroup, cur);
+        if (curGroup !== undefined && curGroup !== i && !satellitePlaceable(state, cur)) continue;
+        for (const nb of mapNeighbors(state.map, cur)) {
+          if (prev.has(nb) || forbidden.has(nb)) continue;
+          if (!owner.has(nb) && !satellitePlaceable(state, nb)) continue;
+          prev.set(nb, cur);
+          queue.push(nb);
+        }
+      }
+      bfs = { prev, hit };
+      byRoot.set(i, bfs);
+    }
+    const node = bfs.hit.get(j);
+    if (node === undefined) return null;
+    const path: HexKey[] = [];
+    for (let cur: HexKey | null = node; cur !== null; cur = bfs.prev.get(cur) ?? null) path.unshift(cur);
+    return path.slice(1, -1);
+  };
+}
+
 /** 邻接连通分量（星球节点间仅按直接相邻聚类）。 */
 function connectedComponents(state: GameState, hexes: HexKey[]): HexKey[][] {
   const remaining = new Set(hexes);
@@ -246,8 +300,8 @@ function connectedComponents(state: GameState, hexes: HexKey[]): HexKey[][] {
     remaining.delete(start);
     const comp = [start];
     const queue = [start];
-    while (queue.length > 0) {
-      const cur = queue.shift()!;
+    for (let head = 0; head < queue.length; head++) {
+      const cur = queue[head]!;
       for (const nb of mapNeighbors(state.map, cur)) {
         if (remaining.has(nb)) {
           remaining.delete(nb);
@@ -272,56 +326,138 @@ function componentPv(state: GameState, idx: PlayerIndex, comp: HexKey[]): number
  * 返回所需卫星格集合；不可达（forbidden 阻挡）返回 null。
  * 注：按格共享去重——多条连接路径共用同一空格时只计 1 颗卫星（最少性）。
  */
-function steinerSatellites(state: GameState, planetHexes: HexKey[], forbidden: Set<HexKey>): Set<HexKey> | null {
-  const planetSet = new Set(planetHexes);
-  const remaining = new Set(planetHexes);
-  const tree = new Set<HexKey>();
-  const first = remaining.values().next().value as HexKey;
-  remaining.delete(first);
-  tree.add(first);
-  while (remaining.size > 0) {
-    const prev = new Map<HexKey, HexKey | null>();
-    const queue: HexKey[] = [];
-    for (const h of tree) {
-      prev.set(h, null);
-      queue.push(h);
-    }
-    let hit: HexKey | null = null;
-    outer: while (queue.length > 0) {
-      const cur = queue.shift()!;
-      for (const nb of mapNeighbors(state.map, cur)) {
-        if (prev.has(nb) || forbidden.has(nb)) {
-          continue;
+function satelliteConnector(state: GameState, forbidden: Set<HexKey>): (planets: HexKey[]) => Set<HexKey> | null {
+  const keys = mapKeys(state.map);
+  const index = new Map(keys.map((key, i) => [key, i]));
+  const neighbors = keys.map(key => mapNeighbors(state.map, key).filter(nb => !forbidden.has(nb)).map(nb => index.get(nb)!));
+  const placeable = keys.map(key => satellitePlaceable(state, key));
+  const queue = new Int32Array(keys.length);
+  const parent = new Int32Array(keys.length);
+  const visited = new Uint32Array(keys.length);
+  let generation = 0;
+
+  return planets => {
+    const targets = new Set(planets.map(hex => index.get(hex)!));
+    const remaining = new Set(targets);
+    const first = remaining.values().next().value!;
+    remaining.delete(first);
+    const tree = new Set([first]);
+    while (remaining.size > 0) {
+      generation++;
+      let length = 0;
+      for (const node of tree) {
+        visited[node] = generation;
+        parent[node] = -1;
+        queue[length++] = node;
+      }
+      let hit = -1;
+      for (let i = 0; i < length && hit === -1; i++) {
+        const current = queue[i]!;
+        for (const next of neighbors[current]!) {
+          if (visited[next] === generation) continue;
+          if (remaining.has(next)) {
+            parent[next] = current;
+            hit = next;
+            break;
+          }
+          if (placeable[next]) {
+            visited[next] = generation;
+            parent[next] = current;
+            queue[length++] = next;
+          }
         }
-        if (remaining.has(nb)) {
-          prev.set(nb, cur);
-          hit = nb;
-          break outer;
-        }
-        if (!satellitePlaceable(state, nb)) {
-          continue;
-        }
-        prev.set(nb, cur);
-        queue.push(nb);
+      }
+      if (hit === -1) return null;
+      // 从命中星球回溯入树，沿用原有同长路径及多源 BFS 的插入顺序。
+      for (let node = hit; node !== -1; node = parent[node]!) {
+        tree.add(node);
+        remaining.delete(node);
       }
     }
-    if (hit === null) {
-      return null;
+    const satellites = new Set<HexKey>();
+    for (const node of tree) if (!targets.has(node)) satellites.add(keys[node]!);
+    return satellites;
+  };
+}
+
+/**
+ * 三个连通分量的最短树有一个汇合点：一颗卫星或一个建筑分量。
+ * 各分量先独立广搜可放卫星的空格；同一分量的建筑可以从不同位置免费出入。
+ */
+function threeGroupConnector(state: GameState, forbidden: Set<HexKey>) {
+  const routes = new Map<HexKey[], Map<HexKey, { cost: number; previous?: HexKey }>>();
+  function routesFrom(group: HexKey[]) {
+    const cached = routes.get(group);
+    if (cached !== undefined) return cached;
+    const paths = new Map<HexKey, { cost: number; previous?: HexKey }>();
+    const queue = [...group];
+    for (const key of group) paths.set(key, { cost: 0 });
+    for (let i = 0; i < queue.length; i++) {
+      const key = queue[i]!;
+      const cost = paths.get(key)!.cost + 1;
+      for (const next of mapNeighbors(state.map, key)) {
+        if (paths.has(next) || forbidden.has(next) || !satellitePlaceable(state, next)) continue;
+        queue.push(next);
+        paths.set(next, { cost, previous: key });
+      }
     }
-    let node: HexKey | null = hit;
-    while (node !== null) {
-      tree.add(node);
-      remaining.delete(node);
-      node = prev.get(node) ?? null;
-    }
+    routes.set(group, paths);
+    return paths;
   }
-  const sats = new Set<HexKey>();
-  for (const h of tree) {
-    if (!planetSet.has(h)) {
-      sats.add(h);
+
+  return (groups: HexKey[][], current: Set<HexKey>): Set<HexKey> => {
+    const paths = groups.map(routesFrom);
+    let best = current.size;
+    let ends: (HexKey | undefined)[] | undefined;
+    // 汇合点是某分量时，另两支仅需各走到该分量边缘。
+    for (let center = 0; center < groups.length; center++) {
+      const points: (HexKey | undefined)[] = [];
+      let total = 0;
+      for (let other = 0; other < groups.length; other++) {
+        if (other === center) continue;
+        const arm = paths[other]!;
+        let cheapest = Infinity;
+        for (const home of groups[center]!) {
+          for (const nb of mapNeighbors(state.map, home)) {
+            const cost = arm.get(nb)?.cost;
+            if (cost !== undefined && cost < cheapest) {
+              cheapest = cost;
+              points[other] = nb;
+            }
+          }
+        }
+        total += cheapest;
+      }
+      if (total < best) {
+        best = total;
+        ends = points;
+      }
     }
-  }
-  return sats;
+    // 汇合点是空格时，三个最短路都包含该卫星，只付一次。
+    for (const [key, first] of paths[0]!) {
+      if (first.cost === 0) continue;
+      const second = paths[1]!.get(key)?.cost;
+      const third = paths[2]!.get(key)?.cost;
+      if (!second || !third) continue;
+      const size = first.cost + second + third - 2;
+      if (size < best) {
+        best = size;
+        ends = [key, key, key];
+      }
+    }
+    if (ends === undefined) return current;
+    const satellites = new Set<HexKey>();
+    for (let i = 0; i < paths.length; i++) {
+      let key = ends[i];
+      while (key !== undefined) {
+        const previous: HexKey | undefined = paths[i]!.get(key)!.previous;
+        if (previous === undefined) break;
+        satellites.add(key);
+        key = previous;
+      }
+    }
+    return satellites;
+  };
 }
 
 /** 子集枚举的分量数护栏（超出回退 (b) 两两 + (c) 全体，防组合爆炸）。 */
@@ -339,32 +475,123 @@ function minimizeSatellites(
   forbidden: Set<HexKey>,
 ): Set<HexKey> {
   const result = new Set(sats);
-  let changed = true;
-  while (changed) {
-    changed = false;
-    for (const s of [...result]) {
-      const trial = new Set(result);
-      trial.delete(s);
-      const walkable = new Set<HexKey>([...planetHexes, ...trial]);
-      const seen = new Set<HexKey>([planetHexes[0]!]);
-      const queue: HexKey[] = [planetHexes[0]!];
-      while (queue.length > 0) {
-        const cur = queue.shift()!;
-        for (const nb of mapNeighbors(state.map, cur)) {
-          if (seen.has(nb) || forbidden.has(nb) || !walkable.has(nb)) {
-            continue;
-          }
-          seen.add(nb);
-          queue.push(nb);
-        }
+  if (result.size === 0) return result;
+  const planets = new Set(planetHexes);
+  const walkList = [...new Set([...planets, ...sats])];
+  const w = walkList.length;
+  const localIndex = new Map<HexKey, number>(walkList.map((h, i) => [h, i]));
+  const isPlanet = new Uint8Array(w);
+  for (const h of planets) isPlanet[localIndex.get(h)!] = 1;
+  const adj: number[][] = walkList.map(hex => {
+    const out: number[] = [];
+    for (const n of mapNeighbors(state.map, hex)) {
+      if (forbidden.has(n)) continue;
+      const j = localIndex.get(n);
+      if (j !== undefined) out.push(j);
+    }
+    return out;
+  });
+  const alive = new Uint8Array(w).fill(1);
+  const seen = new Uint32Array(w);
+  const queue = new Int32Array(w);
+  const start = localIndex.get(planetHexes[0]!)!;
+  const totalPlanets = planets.size;
+  let generation = 0;
+
+  // 删除其他卫星只会减少路径。某颗卫星首次试删时已不可缺，后续也必不可缺。
+  for (const satellite of sats) {
+    const si = localIndex.get(satellite)!;
+    alive[si] = 0;
+    generation++;
+    seen[start] = generation;
+    queue[0] = start;
+    let length = 1;
+    let remaining = totalPlanets - 1;
+    for (let i = 0; i < length && remaining > 0; i++) {
+      for (const neighbor of adj[queue[i]!]!) {
+        if (seen[neighbor] === generation || alive[neighbor] === 0) continue;
+        seen[neighbor] = generation;
+        queue[length++] = neighbor;
+        if (isPlanet[neighbor] === 1) remaining--;
       }
-      if (planetHexes.every((h) => seen.has(h))) {
-        result.delete(s);
-        changed = true;
+    }
+    if (remaining === 0) result.delete(satellite);
+    else alive[si] = 1;
+  }
+  return result;
+}
+
+/**
+ * An Ivits extension takes in every own building connected to its route. Compare
+ * the resulting colonized planets: space stations supply power but are not planets.
+ * All candidates already contain the old federation, so only new planets matter.
+ */
+function minimalIvitsExtensions(
+  state: GameState, shapes: FederationShape[], base: HexKey[], components: HexKey[][], forbidden: Set<HexKey>,
+): FederationShape[] {
+  if (shapes.length === 0) return shapes;
+  const touching = new Map<HexKey, Set<HexKey[]>>();
+  const planetBits = new Map<HexKey, bigint>();
+  for (const group of components) {
+    for (const h of group) {
+      if (state.map[h]!.planet !== 'empty') planetBits.set(h, 1n << BigInt(planetBits.size));
+      for (const neighbor of [h, ...mapNeighbors(state.map, h)]) {
+        let groups = touching.get(neighbor);
+        if (!groups) {
+          groups = new Set();
+          touching.set(neighbor, groups);
+        }
+        groups.add(group);
       }
     }
   }
-  return result;
+  const borderingBase = new Set(base.flatMap(h => [...(touching.get(h) ?? [])]));
+  const cheapest = new Map<bigint, number>();
+  const candidates = new Map<string, { shape: FederationShape; mask: bigint }>();
+  for (const shape of shapes) {
+    const members = new Set(shape.planets);
+    const additions = new Set(borderingBase);
+    for (const satellite of shape.satellites) {
+      for (const group of touching.get(satellite) ?? []) additions.add(group);
+    }
+    for (const group of additions) {
+      for (const h of group) members.add(h);
+    }
+    const planets = [...members];
+    const newSatellites = shape.satellites.filter(h => !members.has(h));
+    const membershipChanged = members.size !== shape.planets.length || newSatellites.length !== shape.satellites.length;
+    const satellites = membershipChanged
+      ? [...minimizeSatellites(state, planets, new Set(newSatellites), forbidden)]
+      : shape.satellites;
+    const key = [...planets].sort().join('|') + '#' + [...satellites].sort().join('|');
+    if (candidates.has(key)) {
+      if (membershipChanged) continue;
+      // Keep the original position of an already complete route when an earlier
+      // proposal expands to the exact same members and satellites.
+      candidates.delete(key);
+    }
+    let mask = 0n;
+    for (const h of planets) mask |= planetBits.get(h) ?? 0n;
+    cheapest.set(mask, Math.min(cheapest.get(mask) ?? Infinity, satellites.length));
+    candidates.set(key, { shape: { planets, satellites }, mask });
+  }
+
+  // A cheaper route through a subset also beats any superset of that subset.
+  // Equal-cost routes can include different planets and remain legal.
+  const retained = new Map<bigint, number>();
+  for (const [mask, cost] of [...cheapest].sort((a, b) => a[1] - b[1])) {
+    let outclassed = false;
+    for (const [other, price] of retained) {
+      if (price === cost) break;
+      if ((other & mask) === other) {
+        outclassed = true;
+        break;
+      }
+    }
+    if (!outclassed) retained.set(mask, cost);
+  }
+  return [...candidates.values()].filter(({ mask, shape }) =>
+    retained.get(mask) === shape.satellites.length).map(({ shape }) => shape);
 }
 
 /**
@@ -392,7 +619,7 @@ function computeFederationShapes(state: GameState, idx: PlayerIndex): Federation
 
   // 候选星球：己方联邦节点、未入联邦、不在禁格。
   const candidates: HexKey[] = [];
-  for (const key of Object.keys(state.map) as HexKey[]) {
+  for (const key of mapKeys(state.map)) {
     if (!isFederationPlanet(state, idx, key)) {
       continue;
     }
@@ -401,14 +628,46 @@ function computeFederationShapes(state: GameState, idx: PlayerIndex): Federation
     }
     candidates.push(key);
   }
-  const components = connectedComponents(state, candidates);
-  if (components.length === 0) {
-    return [];
-  }
-
   const threshold = federationThreshold(state, idx, ivitsExtending);
   const baseHexes = ivitsExtending ? [...fedHexes] : [];
   const basePv = baseHexes.reduce((s, h) => s + federationPvOf(state, idx, h), 0);
+  // Newly joined buildings and upgrades can bring the existing federation to 7X
+  // before the player takes the main action to claim the next token.
+  if (ivitsExtending && usesStandardIvitsFederationRules(state) && basePv >= threshold) {
+    return [{ planets: baseHexes, satellites: [] }];
+  }
+  const components = connectedComponents(state, candidates);
+  if (components.length === 0) return [];
+
+  const finish = (shapes: FederationShape[]) => ivitsExtending && state.config.ivitsFederationRules === 'minimal-extensions'
+    ? minimalIvitsExtensions(state, shapes, baseHexes, components, forbidden) : shapes;
+  const multiGroup = state.config.federationRoutes === 'multi-group';
+  const modern = multiGroup || state.config.federationRoutes === 'standard';
+  let validate: ReturnType<typeof federationRouteValidator> | undefined;
+  function routeValidator() {
+    validate ??= federationRouteValidator(state, groups, forbidden, h => satellitePlaceable(state, h));
+    return validate;
+  }
+  // 伊维茨能从已有卫星和空间站免费穿过，沿用能处理这些节点的原有连接器。
+  let three: ReturnType<typeof threeGroupConnector> | undefined;
+  function shorter(selected: HexKey[][], path: Set<HexKey>): Set<HexKey> {
+    if (!modern || ivitsExtending || path.size < 2) return path;
+    if (multiGroup && selected.length >= 4 && selected.length <= threshold) {
+      const power = selected.map(group => pvByGroup.get(group)!);
+      // If every group is necessary to reach the threshold, the subset is minimal
+      // regardless of the chosen route. This also bounds the number of terminals.
+      if (power.reduce((a, b) => a + b, 0) - Math.min(...power) < threshold) {
+        const candidate = routeValidator().shorterRoute(selected, path);
+        if (candidate === path) return path;
+        const original = minimizeSatellites(state, selected.flat(), path, forbidden);
+        return candidate.size < original.size ? candidate : path;
+      }
+    }
+    if (selected.length !== 3 || p.faction === 'ivits') return path;
+    three ??= threeGroupConnector(state, forbidden);
+    const candidate = three(selected, path);
+    return candidate !== path && routeValidator().isShortest(selected, candidate) ? candidate : path;
+  }
   const shapes: FederationShape[] = [];
   const seen = new Set<string>();
   const push = (planets: HexKey[], satellites: HexKey[]): void => {
@@ -434,8 +693,22 @@ function computeFederationShapes(state: GameState, idx: PlayerIndex): Federation
   // 3+ 分量的部分合并解（如 4+2+1 三组合），必须枚举子集。
   const groups: HexKey[][] = ivitsExtending ? [baseHexes, ...components] : components;
   const pvs = groups.map((g, i) => (i === 0 && ivitsExtending ? basePv : componentPv(state, idx, g)));
+  const pvByGroup = new Map(groups.map((group, i) => [group, pvs[i]!]));
   if (groups.length >= 2 && groups.length <= MAX_SUBSET_COMPONENTS) {
     const n = groups.length;
+    // 同一子集既作为主候选，也作为多个更大候选的极小性检查项。
+    const paths = new Map<number, Set<HexKey> | null>();
+    let connect: ReturnType<typeof satelliteConnector> | undefined;
+    function pathFor(mask: number): Set<HexKey> | null {
+      const cached = paths.get(mask);
+      if (cached !== undefined) return cached;
+      const planets = groups.flatMap((group, i) => (mask & (1 << i)) !== 0 ? group : []);
+      connect ??= satelliteConnector(state, forbidden);
+      const original = connect(planets);
+      const path = original === null ? null : shorter(groups.filter((_, i) => (mask & (1 << i)) !== 0), original);
+      paths.set(mask, path);
+      return path;
+    }
     for (let mask = 1; mask < 1 << n; mask++) {
       if ((mask & (mask - 1)) === 0) continue; // 单分量已在 (a) 处理
       if (ivitsExtending && (mask & 1) === 0) continue; // Ivits 扩展必含已有联邦
@@ -444,8 +717,7 @@ function computeFederationShapes(state: GameState, idx: PlayerIndex): Federation
         if (((mask >> i) & 1) === 1) pv += pvs[i]!;
       }
       if (pv < threshold) continue;
-      const planetSet = groups.flatMap((g, i) => (((mask >> i) & 1) === 1 ? g : []));
-      const sats = steinerSatellites(state, planetSet, forbidden);
+      const sats = pathFor(mask);
       if (sats === null) continue;
       // 极小性（规则书 920-923："不得用超出必需的星球**和**卫星组建联邦——
       // 若少 1 星球**且**少 1 卫星后联邦仍成立，则必须改"）：形状违规 ⟺
@@ -459,8 +731,7 @@ function computeFederationShapes(state: GameState, idx: PlayerIndex): Federation
         for (let i = 0; i < n; i++) {
           if (((mask >> i) & 1) !== 1) continue;
           if (pv - pvs[i]! < threshold) continue;
-          const restPlanets = groups.flatMap((g, j) => (j !== i && ((mask >> j) & 1) === 1 ? g : []));
-          const restSats = steinerSatellites(state, restPlanets, forbidden);
+          const restSats = pathFor(mask ^ (1 << i));
           if (restSats !== null && restSats.size < sats.size) {
             redundant = true;
             break;
@@ -468,9 +739,10 @@ function computeFederationShapes(state: GameState, idx: PlayerIndex): Federation
         }
         if (redundant) continue;
       }
+      const planetSet = groups.flatMap((g, i) => (((mask >> i) & 1) === 1 ? g : []));
       push(planetSet, [...minimizeSatellites(state, planetSet, sats, forbidden)]);
     }
-    return shapes;
+    return finish(shapes);
   }
 
   // ---- 护栏回退（分量数 > MAX_SUBSET_COMPONENTS）：两两合并 + 全体 MST ----
@@ -487,9 +759,7 @@ function computeFederationShapes(state: GameState, idx: PlayerIndex): Federation
     }
     return true;
   };
-  const pairPath = (i: number, j: number): HexKey[] | null =>
-    satellitePath(state, groups[i]!, groups[j]!, forbidden);
-  let anyPair = false;
+  const pairPath = createGroupPairPath(state, groups, forbidden);
   for (let i = 0; i < groups.length; i++) {
     for (let j = i + 1; j < groups.length; j++) {
       // Ivits 扩展：候选必须包含第 0 分量（已有联邦）。
@@ -501,15 +771,47 @@ function computeFederationShapes(state: GameState, idx: PlayerIndex): Federation
       }
       const path = pairPath(i, j);
       if (path !== null) {
-        anyPair = true;
         push([...groups[i]!, ...groups[j]!], path);
       }
     }
   }
 
+  // 大局面只扩展仍缺电力的组合，达标就停止。按电力降序时，移走最后
+  // 一个分量即不达标，移走更高电力的分量也一样。没有 2^n 的掩码表。
+  const hasLegacyShape = shapes.length > 0;
+  if (modern) {
+    const pool = groups.map((hexes, i) => ({ hexes, pv: pvs[i]! }))
+      .slice(ivitsExtending ? 1 : 0).sort((a, b) => b.pv - a.pv);
+    const selected = ivitsExtending ? [groups[0]!] : [];
+    const suffix = new Array<number>(pool.length + 1).fill(0);
+    for (let i = pool.length - 1; i >= 0; i--) suffix[i] = suffix[i + 1]! + pool[i]!.pv;
+    let connect: ReturnType<typeof satelliteConnector> | undefined;
+    function visit(from: number, needed: number): void {
+      if (needed > suffix[from]!) return;
+      for (let i = from; i < pool.length; i++) {
+        if (suffix[i]! < needed) break;
+        const item = pool[i]!;
+        selected.push(item.hexes);
+        if (item.pv < needed) {
+          visit(i + 1, needed - item.pv);
+        } else if (selected.length > 2) {
+          const planets = selected.flat();
+          connect ??= satelliteConnector(state, forbidden);
+          const path = connect(planets);
+          if (path !== null) {
+            const route = minimizeSatellites(state, planets, shorter(selected, path), forbidden);
+            if (routeValidator().isShortest(selected, route)) push(planets, [...route]);
+          }
+        }
+        selected.pop();
+      }
+    }
+    const needed = threshold - (ivitsExtending ? basePv : 0);
+    if (needed > 0) visit(0, needed);
+  }
+
   // (c) 全体分量 MST 合并：仅当 (a)(b) 无候选（否则更大联邦必然违规）。
-  const anySingle = shapes.length > 0;
-  if (!anySingle && !anyPair && groups.length >= 2) {
+  if (!hasLegacyShape && groups.length >= 2) {
     // Prim：边权 = 分量间最少卫星数。
     const inTree = new Set<number>([0]);
     const mstSatellites = new Set<HexKey>();
@@ -540,12 +842,47 @@ function computeFederationShapes(state: GameState, idx: PlayerIndex): Federation
     const totalPv = ivitsExtending
       ? basePv + components.reduce((s, c) => s + componentPv(state, idx, c), 0)
       : componentPv(state, idx, allPlanets);
-    if (feasible && totalPv >= threshold) {
+    if (feasible && totalPv >= threshold && !shapes.some(shape =>
+      shape.planets.length < allPlanets.length && shape.satellites.length < mstSatellites.size)) {
       push(allPlanets, [...mstSatellites]);
     }
   }
 
-  return shapes;
+  return finish(shapes);
+}
+
+const MAX_TOPOLOGY_SHAPES_CACHE = 4096;
+const TOPOLOGY_SHAPES_CACHE = new Map<string, FederationShape[]>();
+const TOPOLOGY_KEY_CACHE = new WeakMap<GameState, Map<PlayerIndex, string>>();
+
+/**
+ * 形状与最少卫星只依赖规则配置、种族、联邦门槛及各格 PV/入邦/可放卫星/是否空格，
+ * 与资源、魔力、分数无关；pv=0 且未入邦且不可放卫星的格在形状算法中完全惰性，无需编码。
+ */
+function federationTopologyKey(state: GameState, idx: PlayerIndex): string {
+  let bySeat = TOPOLOGY_KEY_CACHE.get(state);
+  if (bySeat === undefined) {
+    bySeat = new Map();
+    TOPOLOGY_KEY_CACHE.set(state, bySeat);
+  }
+  const hit = bySeat.get(idx);
+  if (hit !== undefined) return hit;
+  const p = state.players[idx]!;
+  const extending = p.faction === 'ivits' && existingFederationHexes(state, idx).size > 0;
+  const parts: string[] = [state.config.federationRoutes ?? 'legacy', state.config.ivitsFederationRules ?? 'legacy', p.faction,
+    String(federationThreshold(state, idx, extending)), String(extending)];
+  for (const hex of mapKeys(state.map)) {
+    const cell = state.map[hex]!;
+    const pv = federationPvOf(state, idx, hex);
+    const inFed = cell.federations.includes(idx);
+    const placeable = satellitePlaceable(state, hex);
+    if (pv === 0 && !inFed && !placeable) continue;
+    const bits = 8 * pv + 4 * Number(inFed) + 2 * Number(placeable) + Number(cell.planet === 'empty');
+    parts.push(hex + ':' + bits);
+  }
+  const key = parts.join('|');
+  bySeat.set(idx, key);
+  return key;
 }
 
 /** GameState 在引擎接口内不可变；缓存只共享计算结果，返回数组由调用方独立持有。 */
@@ -557,15 +894,63 @@ export function enumerateFederationShapes(state: GameState, idx: PlayerIndex): F
   }
   let cached = bySeat.get(idx);
   if (cached === undefined) {
-    cached = computeFederationShapes(state, idx);
+    const key = federationTopologyKey(state, idx);
+    cached = TOPOLOGY_SHAPES_CACHE.get(key);
+    if (cached !== undefined) {
+      TOPOLOGY_SHAPES_CACHE.delete(key);
+      TOPOLOGY_SHAPES_CACHE.set(key, cached);
+    } else {
+      cached = computeFederationShapes(state, idx);
+      TOPOLOGY_SHAPES_CACHE.set(key, cached);
+      if (TOPOLOGY_SHAPES_CACHE.size > MAX_TOPOLOGY_SHAPES_CACHE) {
+        const oldest = TOPOLOGY_SHAPES_CACHE.keys().next().value;
+        if (oldest !== undefined) TOPOLOGY_SHAPES_CACHE.delete(oldest);
+      }
+    }
     bySeat.set(idx, cached);
   }
   return cached.map((shape) => ({ planets: [...shape.planets], satellites: [...shape.satellites] }));
 }
 
+function satelliteSupply(state: GameState, idx: PlayerIndex): number {
+  return state.config.federationRoutes === 'multi-group'
+    ? Math.max(0, SATELLITES_PER_PLAYER - state.players[idx]!.satellites)
+    : Infinity;
+}
+
+export function federationSatelliteBudget(state: GameState, idx: PlayerIndex): number {
+  const p = state.players[idx]!;
+  const resources = p.faction === 'ivits' ? p.resources.qic : powerTokensInCycle(p, state.config.powerTokenRules);
+  return Math.min(resources, satelliteSupply(state, idx));
+}
+
+/** 查询可拿的标记和最少卫星数。同一次选行动共用路径缓存，传入预算可估算还差几颗卫星。 */
+export function createFederationQuote() {
+  const distances = new Map<string, number>();
+  return (state: GameState, idx: PlayerIndex, budget = federationSatelliteBudget(state, idx)) =>
+    cheapestFederation(state, idx, distances, budget);
+}
+
+function cheapestFederation(
+  state: GameState, idx: PlayerIndex, distances: Map<string, number>, budget: number,
+): { satellites: number; tokens: FederationTokenId[] } | null {
+  const tokens = availableTokenIds(state, idx);
+  if (tokens.length === 0) return null;
+  const key = federationTopologyKey(state, idx);
+  let satellites = distances.get(key);
+  if (satellites === undefined) {
+    satellites = Infinity;
+    for (const shape of enumerateFederationShapes(state, idx)) {
+      satellites = Math.min(satellites, shape.satellites.length);
+    }
+    distances.set(key, satellites);
+  }
+  return Number.isFinite(satellites) && satellites <= Math.min(budget, satelliteSupply(state, idx)) ? { satellites, tokens } : null;
+}
+
 /** 枚举 form-federation 行动（形状 × 可拿标记；卫星费用负担得起的才枚举）。 */
 export function enumerateFormFederation(state: GameState, idx: PlayerIndex): Action[] {
-  const p = state.players[idx]!;
+  const budget = federationSatelliteBudget(state, idx);
   const tokens = availableTokenIds(state, idx);
   if (tokens.length === 0) {
     return [];
@@ -573,17 +958,7 @@ export function enumerateFormFederation(state: GameState, idx: PlayerIndex): Act
   const out: Action[] = [];
   for (const shape of enumerateFederationShapes(state, idx)) {
     // 卫星费用：Ivits 付 1q/颗；其余弃 1 power token/颗。
-    if (p.faction === 'ivits') {
-      if (p.resources.qic < shape.satellites.length) {
-        continue;
-      }
-    } else {
-      const pw = p.power;
-      const discardable = pw.bowl1 + pw.bowl2 + pw.bowl3 + (pw.brainstone !== 'none' ? 1 : 0);
-      if (discardable < shape.satellites.length) {
-        continue;
-      }
-    }
+    if (budget < shape.satellites.length) continue;
     for (const token of tokens) {
       out.push({
         type: 'form-federation',
@@ -609,7 +984,9 @@ export function applyFormFederation(
   const sortedPlanets = [...action.hexes].sort();
   const sortedSatellites = [...action.satellites].sort();
   if (!trustShape) {
-    const match = enumerateFederationShapes(state, idx).some(
+    // This state is the mutable applyAction clone. Its public geometry cache must
+    // describe the board after the token and satellites have been registered.
+    const match = computeFederationShapes(state, idx).some(
       (shape) =>
         [...shape.planets].sort().join('|') === sortedPlanets.join('|') &&
         [...shape.satellites].sort().join('|') === sortedSatellites.join('|'),
@@ -628,13 +1005,16 @@ export function applyFormFederation(
     }
   }
 
+  if (action.satellites.length > satelliteSupply(state, idx)) {
+    throw new IllegalActionError('insufficient-satellites', '剩余卫星不足以组建此联邦');
+  }
   // 卫星费用。
   if (p.faction === 'ivits') {
     spendResources(p, { qic: action.satellites.length });
   } else if (action.powerFrom !== undefined) {
     discardPowerTokensFrom(p, action.powerFrom);
   } else {
-    discardPowerTokens(p, action.satellites.length);
+    discardPowerTokens(p, action.satellites.length, state.config.powerTokenRules);
   }
 
   // 登记联邦（星球 + 卫星；Ivits 扩展时旧格已登记，跳过）。

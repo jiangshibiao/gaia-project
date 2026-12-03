@@ -9,11 +9,16 @@ import { describe, expect, it } from 'vitest';
 import {
   applyAction,
   enumerateActions,
+  federationSatelliteBudget,
+  recordedGameConfig,
   finalCount,
   hexDistance,
+  lostPlanetCandidates,
   mapNeighbors,
   newGame,
   parseHexKey,
+  passiveChargeQuote,
+  previewPassiveCharge,
   terraformingSteps,
   type Action,
   type FactionId,
@@ -146,6 +151,69 @@ describe('轮末顺序 = pass 顺序', () => {
 });
 
 describe('被动充能邀约：无 token 可充不生成', () => {
+  it('塔克隆两种同区顺序均须先清空 I；旧记录复现旧脑石位置', () => {
+    const state = actionPhase(CONFIG_2P);
+    const p = state.players[1]!;
+    Object.assign(p.power, { bowl1: 0, bowl2: 2, bowl3: 0, brainstone: 'bowl1' });
+    p.buildings.pi = 1;
+    state.pending = { kind: 'charge', queue: [{ player: 1, amount: 2, vpCost: 1 }] };
+    const legal = enumerateActions(state, 1);
+    expect(legal).toEqual([{ type: 'charge' }, { type: 'charge', brainstoneFirst: true }, { type: 'decline-charge' }]);
+    const after = legal.slice(0, 2).map(action => applyAction(state, action).players[1]!.power);
+    expect(after[0]).toMatchObject({ bowl2: 1, bowl3: 1, brainstone: 'bowl2' });
+    expect(after[1]).toMatchObject({ bowl2: 2, bowl3: 0, brainstone: 'bowl3' });
+    state.config.taklonsChargeRules = recordedGameConfig(CONFIG_2P).taklonsChargeRules!;
+    expect(enumerateActions(state, 1)).toEqual([{ type: 'charge' }, { type: 'decline-charge' }]);
+    expect(applyAction(state, { type: 'charge' }).players[1]!.power).toMatchObject({ bowl2: 0, bowl3: 2, brainstone: 'bowl1' });
+  });
+
+  it('塔克隆研究所可以先充零再得豆，重合的脑石选择只枚举一次', () => {
+    const state = actionPhase(CONFIG_2P);
+    const p = state.players[1]!;
+    Object.assign(p.power, { bowl1: 0, bowl2: 0, bowl3: 3, brainstone: 'bowl3' });
+    p.buildings.pi = 0;
+    state.pending = { kind: 'charge', queue: [{ player: 1, amount: 3, vpCost: 2 }] };
+    expect(enumerateActions(state, 1)).toEqual([{ type: 'charge' }, { type: 'charge', tokenAfterCharge: true }, { type: 'decline-charge' }]);
+    for (const action of enumerateActions(state, 1)) {
+      if (action.type !== 'charge') continue;
+      const next = applyAction(state, action).players[1]!;
+      const quote = previewPassiveCharge(p, 3, action);
+      expect(next).toEqual(quote.player);
+      expect(quote.amount).toBe(action.tokenAfterCharge ? 0 : 2);
+      expect(next.vp).toBe(p.vp - (action.tokenAfterCharge ? 0 : 1));
+      expect(next.powerStats.gained).toBe(p.powerStats.gained + 1);
+      expect(next.power.bowl3).toBe(action.tokenAfterCharge ? 3 : 4);
+    }
+    const referenceZero = applyAction(state, { type: 'charge', amount: 0, tokenAfterCharge: true }, { assumeLegal: true });
+    expect(referenceZero.players[1]).toEqual(applyAction(state, { type: 'charge', tokenAfterCharge: true }).players[1]);
+  });
+
+  it('被动充能报价与实付相符，包含 I 区的两段、脑石、新豆和 VP 上限', () => {
+    const cases = [
+      { seat: 0, first: 1, second: 0, stone: 'none', pi: 1, vp: 8, amount: 2 },
+      { seat: 0, first: 1, second: 2, stone: 'none', pi: 1, vp: 0, amount: 1 },
+      { seat: 1, first: 0, second: 0, stone: 'bowl1', pi: 1, vp: 8, amount: 2 },
+      { seat: 1, first: 0, second: 0, stone: 'gaia', pi: 0, vp: 8, amount: 2 },
+      { seat: 1, first: 0, second: 0, stone: 'bowl3', pi: 1, vp: 8, amount: 0 },
+    ] as const;
+    for (const row of cases) {
+      const state = actionPhase(CONFIG_2P);
+      const p = state.players[row.seat]!;
+      Object.assign(p.power, { bowl1: row.first, bowl2: row.second, brainstone: row.stone });
+      p.vp = row.vp;
+      p.buildings.pi = row.pi;
+      state.pending = { kind: 'charge', queue: [{ player: row.seat, amount: 5, vpCost: 4 }] };
+      const before = structuredClone(p);
+      const quote = passiveChargeQuote(p, 5);
+      const preview = previewPassiveCharge(p, 5);
+      expect(p).toEqual(before);
+      expect(quote).toEqual({ amount: row.amount, vpCost: Math.max(0, row.amount - 1) });
+      const after = applyAction(state, { type: 'charge' }, { assumeLegal: true }).players[row.seat]!;
+      expect(preview.player).toEqual(after);
+      expect(p.vp - after.vp).toBe(quote.vpCost);
+    }
+  });
+
   it('对手碗空 → 无邀约；taklons 已建 PI 例外', () => {
     let s = actionPhase(CONFIG_2P);
     // terrans 在 taklons 建筑 2 格内、自己射程 1 内建矿（先在 terrans 矿旁摆一颗 taklons 矿）
@@ -182,6 +250,59 @@ describe('被动充能邀约：无 token 可充不生成', () => {
     });
     next = applyAction(next, { type: 'build-mine', hex: target! }, { assumeLegal: true });
     expect(next.pending?.kind).toBe('charge');
+  });
+});
+
+describe('塔克隆主动充能', () => {
+  function beforeCharge() {
+    const state = actionPhase({ ...CONFIG_2P, factions: ['taklons', 'terrans'] });
+    const p = state.players[0]!;
+    Object.assign(p.power, { bowl1: 0, bowl2: 3, bowl3: 0, brainstone: 'bowl1' });
+    p.resources.knowledge = 4;
+    p.research.terra = 2;
+    return state;
+  }
+
+  it('升到三级时选脑石位置，结算一次奖励、一次回合，旧规则继续按原顺序', () => {
+    const state = beforeCharge();
+    const action = { type: 'research', track: 'terra' } as const;
+    const charged = applyAction(state, action);
+    expect(charged.pending?.kind).toBe('brainstone-charge');
+    expect(enumerateActions(charged, 1)).toEqual([]);
+    expect(enumerateActions(charged, 0)).toEqual([
+      { type: 'brainstone-charge', destination: 'bowl3' },
+      { type: 'brainstone-charge', destination: 'bowl2' },
+    ]);
+    expect(() => applyAction(charged, { type: 'brainstone-charge', destination: 'bowl1' })).toThrow();
+    for (const choice of enumerateActions(charged, 0)) {
+      if (choice.type !== 'brainstone-charge') continue;
+      const next = applyAction(charged, choice);
+      expect(next.players[0]!.power).toMatchObject(choice.destination === 'bowl3'
+        ? { bowl2: 2, bowl3: 1, brainstone: 'bowl3' } : { bowl2: 1, bowl3: 2, brainstone: 'bowl2' });
+      expect(next.players[0]!.research.terra).toBe(3);
+      expect(next.players[0]!.resources.knowledge).toBe(0);
+      expect(next.turnHold).toBe(0);
+      expect(next.currentPlayerIdx).toBe(1);
+    }
+    state.config.taklonsChargeRules = 'standard';
+    const historical = applyAction(state, action);
+    expect(historical.pending).toBeNull();
+    expect(historical.players[0]!.power).toMatchObject({ bowl2: 0, bowl3: 3, brainstone: 'bowl1' });
+  });
+
+  it('拿片升轨的脑石决定先于原有的被动邀约', () => {
+    const state = beforeCharge();
+    const p = state.players[0]!;
+    for (const track of ['terra', 'nav', 'int', 'gaia', 'eco', 'sci'] as const) p.research[track] = 2;
+    const queue = [{ player: 1, amount: 1, vpCost: 0 }];
+    state.pending = { kind: 'gain-tech-tile', player: 0, fromShips: false, thenCharge: queue };
+    const take = enumerateActions(state, 0).find(a => a.type === 'gain-tech-tile' && a.techTile === 'tech1' && a.research != null)!;
+    const charged = applyAction(state, take);
+    expect(charged.pending).toMatchObject({ kind: 'brainstone-charge', then: { kind: 'charge', queue } });
+    const waiting = applyAction(charged, { type: 'brainstone-charge', destination: 'bowl2' });
+    expect(waiting.pending).toEqual({ kind: 'charge', queue });
+    expect(waiting.turnHold).toBeNull();
+    expect(applyAction(waiting, { type: 'decline-charge' }).turnHold).toBe(0);
   });
 });
 
@@ -322,6 +443,45 @@ describe('对拍覆盖字段', () => {
     expect(next.players[offer.player]!.power.bowl3).toBe(1);
   });
 
+  it('盖亚计划和卫星只使用循环里的实体脑石，未标版本的历史记录保留旧支付', () => {
+    const s = actionPhase(CONFIG_2P);
+    s.currentPlayerIdx = 1;
+    const p = s.players[1]!;
+    p.research.gaia = 1;
+    p.gaiaformers.available = 1;
+    p.resources.qic = 10;
+    p.power = { bowl1: 3, bowl2: 0, bowl3: 0, gaia: 0, brainstone: 'bowl3' };
+    const gaia = (state: GameState) => enumerateActions(state, 1).find(a => a.type === 'start-gaia-project');
+    expect(gaia(s)).toBeUndefined();
+    const legacy = { ...s, config: { ...s.config, powerTokenRules: recordedGameConfig(CONFIG_2P).powerTokenRules! } };
+    const historical = gaia(legacy)!;
+    expect(applyAction(legacy, historical).players[1]!.power).toMatchObject({ gaia: 3, brainstone: 'gaia' });
+    p.power.bowl1 = 5;
+    const action = gaia(s)!;
+    expect(applyAction(s, action).players[1]!.power).toMatchObject({ gaia: 5, brainstone: 'gaia' });
+    p.power.brainstone = 'gaia';
+    expect(gaia(s)).toBeUndefined();
+    expect(federationSatelliteBudget(s, 1)).toBe(5);
+    expect(federationSatelliteBudget(legacy, 1)).toBe(6);
+    expect(() => applyAction(s, action)).toThrow();
+  });
+
+  it('盖亚计划优先移走低区普通豆，旧对局仍从 III 区支付', () => {
+    for (const rules of ['standard', 'legacy'] as const) {
+      const s = actionPhase({ ...CONFIG_2P, powerTokenRules: rules });
+      const p = s.players[s.currentPlayerIdx]!;
+      p.research.gaia = 1;
+      p.gaiaformers.available = 1;
+      p.resources.qic = 10;
+      p.power = { bowl1: 4, bowl2: 4, bowl3: 4, gaia: 0, brainstone: 'none' };
+      const action = enumerateActions(s, s.currentPlayerIdx).find(a => a.type === 'start-gaia-project')!;
+      const after = applyAction(s, action).players[s.currentPlayerIdx]!.power;
+      expect([after.bowl1, after.bowl2, after.bowl3, after.gaia]).toEqual(
+        rules === 'standard' ? [0, 2, 4, 6] : [4, 2, 0, 6],
+      );
+    }
+  });
+
   it('start-gaia-project powerFrom 覆盖', () => {
     let s = actionPhase(CONFIG_2P);
     const idx = s.currentPlayerIdx;
@@ -391,7 +551,159 @@ describe('对拍覆盖字段', () => {
   });
 });
 
+describe('失落星按放置时的射程和库存计费', () => {
+  function position(lostFleet: boolean) {
+    const s = actionPhase({ seed: 42, playerCount: 3, factions: ['terrans', 'taklons', 'ambas'], lostFleet });
+    const p = s.players[0]!;
+    p.research.nav = 4;
+    p.resources = { ore: 10, credits: 10, knowledge: 4, qic: 0 };
+    p.federationTokens = [{ id: 'fed2', flipped: false }, { id: 'fed2', flipped: false }];
+    s.currentPlayerIdx = 0;
+    s.board.techTilePositions = { nav: 'tech1', free1: 'tech2', terra: 'tech3', int: 'tech4',
+      gaia: 'tech5', eco: 'tech6', sci: 'tech7', free2: 'tech8', free3: 'tech9' };
+    const empty = { planet: 'empty' as const, sector: '1', deepSpace: false, federations: [] };
+    s.map = {
+      '0,0': { ...empty, planet: 'terra', building: { player: 0, type: 'lab' } },
+      '4,0': { ...empty }, '5,0': { ...empty }, '6,0': { ...empty }, '7,0': { ...empty },
+    };
+    return s;
+  }
+
+  it('失落星连上己方联邦卫星时，失落星和新连通的建筑一并入邦', () => {
+    const s = position(true);
+    const empty = s.map['4,0']!;
+    s.map['2,0'] = { ...empty, satelliteOf: 1, federations: [1, 0] };
+    s.map['3,0'] = { ...empty };
+    s.map['4,0'] = { ...empty, planet: 'terra', building: { player: 0, type: 'mine' } };
+    const move: Action = { type: 'research', track: 'nav', hex: '3,0', flipToken: 'fed2' };
+    const next = applyAction(s, move);
+    expect(next.map['3,0']!.federations).toEqual([0]);
+    expect(next.map['4,0']!.federations).toEqual([0]);
+    expect(next.map['2,0']!.federations).toEqual([1, 0]);
+    expect(finalCount(next, 0, 'structure-fed')).toBe(2);
+    expect(next.players[0]!.federationTokens).toHaveLength(2);
+    const foreign = structuredClone(s);
+    foreign.map['2,0']!.federations = [1];
+    expect(finalCount(applyAction(foreign, move), 0, 'structure-fed')).toBe(0);
+    s.config.lostPlanetRules = 'legacy';
+    expect(finalCount(applyAction(s, move), 0, 'structure-fed')).toBe(0);
+  });
+
+  it('射程片生效时七格只补 1 QIC，未标记的旧局照收 2 QIC', () => {
+    const s = position(true);
+    const p = s.players[0]!;
+    p.techTiles.push('techlf2');
+    p.resources.qic = 1;
+    const move: Action = { type: 'research', track: 'nav', hex: '7,0', flipToken: 'fed2' };
+    expect(applyAction(s, move).players[0]!.resources.qic).toBe(0);
+    p.advTechTiles = [{ id: 'advtech2', covers: 'techlf2' }];
+    expect(enumerateActions(s, 0)).not.toContainEqual(move);
+    p.advTechTiles = [];
+    s.config.lostPlanetRules = recordedGameConfig(CONFIG_2P).lostPlanetRules!;
+    expect(enumerateActions(s, 0)).not.toContainEqual(move);
+    p.resources.qic = 2;
+    expect(applyAction(s, move).players[0]!.resources.qic).toBe(0);
+  });
+
+  it('拿船上射程片立即加程，改拿高级片覆盖它会立即失去加程', () => {
+    const s = position(true);
+    const p = s.players[0]!;
+    const ship = s.board.ships.find(x => x.id === 'eclipse')!;
+    ship.techTiles = ['techlf2'];
+    p.shuttles = [{ ship: ship.id, slot: 0 }];
+    s.pending = { kind: 'gain-tech-tile', player: 0, fromShips: true, thenCharge: [] };
+    const take: Action = { type: 'gain-tech-tile', techTile: 'techlf2', ship: ship.id, research: 'nav', flipToken: 'fed2', lostPlanetHex: '5,0' };
+    expect(applyAction(s, take).map['5,0']!.planet).toBe('lost');
+    p.techTiles = ['techlf2', 'tech2'];
+    s.board.advTechTiles[1] = 'advtech2';
+    const cover: Action = { type: 'gain-tech-tile', techTile: null, advTechTile: 'advtech2',
+      coverTechTile: 'techlf2', flipToken: 'fed2', researchFlipToken: 'fed2', research: 'nav', lostPlanetHex: '5,0' };
+    expect(enumerateActions(s, 0)).not.toContainEqual(cover);
+    expect(applyAction(s, { ...cover, coverTechTile: 'tech2' }).map['5,0']!.planet).toBe('lost');
+    p.resources.qic = 1;
+    const covered = applyAction(s, cover);
+    expect(covered.players[0]!.resources.qic).toBe(0);
+    expect(covered.players[0]!.federationTokens.every(token => token.flipped)).toBe(true);
+  });
+
+  it('伊塔盖亚换高级片后只列出该响应能结算的升轨', () => {
+    const s = position(true);
+    const p = s.players[0]!;
+    p.faction = 'itars';
+    p.techTiles = ['tech2'];
+    p.power.gaia = 4;
+    s.board.advTechTiles[1] = 'advtech2';
+    s.pending = { kind: 'itars-gaia', player: 0 };
+    const offers = enumerateActions(s, 0).filter(a => a.type === 'itars-gaia-tech' && a.advTechTile === 'advtech2');
+    expect(offers.some(a => a.type === 'itars-gaia-tech' && a.research === 'nav')).toBe(false);
+    const science = offers.find(a => a.type === 'itars-gaia-tech' && a.research === 'sci')!;
+    expect(applyAction(s, science).players[0]!.research.sci).toBe(p.research.sci + 1);
+  });
+
+  it.each([false, true])('付清拿板费用后才能用剩余库存与科技片收入补程（LF=%s）', lostFleet => {
+    const s = position(lostFleet);
+    const p = s.players[0]!;
+    p.resources.qic = lostFleet ? 3 : 4;
+    p.shuttles = lostFleet ? [{ ship: 'rebellion', slot: 0 }] : [];
+    const choice = (techTile: 'tech1' | 'tech2', lostPlanetHex: HexKey): Action => {
+      const payload = { techTile, lostPlanetHex, track: 'nav' as const, flipToken: 'fed2' as const };
+      return lostFleet ? { type: 'ship-action', action: 'ship-tech-tile', ship: 'rebellion', payload } :
+        { type: 'qic-action', action: 'qic1', payload };
+    };
+    const legal = enumerateActions(s, 0);
+    expect(legal).not.toContainEqual(choice('tech2', '5,0'));
+    expect(legal).not.toContainEqual(choice('tech1', '7,0'));
+    expect(applyAction(s, choice('tech2', '4,0')).players[0]!.resources.qic).toBe(0);
+    expect(applyAction(s, choice('tech1', '6,0')).players[0]!.resources.qic).toBe(0);
+  });
+
+  it('格伦人拿科技片的 QIC 转矿，建成 QIC 学院的当手起可以支付补程', () => {
+    const s = position(true);
+    const p = s.players[0]!;
+    p.faction = 'gleens';
+    const upgrade: Action = { type: 'upgrade', hex: '0,0', to: 'ac2', techTile: 'tech1',
+      research: 'nav', flipToken: 'fed2', lostPlanetHex: '6,0' };
+    expect(enumerateActions(s, 0)).not.toContainEqual({ ...upgrade, to: 'ac1' });
+    const next = applyAction(s, upgrade);
+    expect(next.map['6,0']!.planet).toBe('lost');
+    expect(next.players[0]!.resources.qic).toBe(0);
+  });
+});
+
 describe('Lost Planet 不占卫星计数', () => {
+  it('枚举与直接放置使用相同的空格限制及最小补程费用', () => {
+    const s = actionPhase(CONFIG_2P);
+    const seat = s.currentPlayerIdx;
+    const p = s.players[seat]!;
+    p.research.nav = 4;
+    p.resources.knowledge = 4;
+    p.resources.qic = 1;
+    p.federationTokens = [{ id: 'fed2', flipped: false }];
+    const empty = { planet: 'empty' as const, sector: '1', deepSpace: false, federations: [] };
+    s.map = {
+      '0,0': { ...empty, planet: 'terra', building: { player: seat, type: 'mine' } },
+      '1,0': { ...empty, ship: 'eclipse' },
+      '2,0': { ...empty, satelliteOf: seat },
+      '4,0': { ...empty },
+      '5,0': { ...empty },
+      '6,0': { ...empty },
+      '7,0': { ...empty },
+    };
+    const candidates = lostPlanetCandidates(s, seat);
+    expect(candidates).toEqual([{ hex: '4,0', qic: 0 }, { hex: '5,0', qic: 1 }, { hex: '6,0', qic: 1 }]);
+    const research = (hex: HexKey): Action => ({ type: 'research', track: 'nav', flipToken: 'fed2', hex });
+    for (const { hex, qic } of candidates) {
+      const next = applyAction(s, research(hex));
+      expect(next.players[seat]!.resources.qic).toBe(1 - qic);
+      expect(next.map[hex]!.planet).toBe('lost');
+    }
+    for (const hex of ['0,0', '1,0', '2,0', '7,0', '8,0'] as const) {
+      expect(() => applyAction(s, research(hex), { assumeLegal: true })).toThrow(/Lost Planet/);
+    }
+    delete s.map['0,0']!.building;
+    expect(lostPlanetCandidates(s, seat, Infinity)).toEqual([]);
+  });
+
   it('nav L5 放 Lost Planet 后 satellites 不变', () => {
     let s = actionPhase(CONFIG_2P);
     const idx = s.currentPlayerIdx;

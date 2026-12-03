@@ -450,6 +450,8 @@ export interface ChargeOffer {
 
 export type PendingDecision =
   | { kind: 'charge'; queue: ChargeOffer[] }
+  /** 主动充能已按脑石优先分配；可选另一种同区分配后再恢复原待决。 */
+  | { kind: 'brainstone-charge'; player: PlayerIndex; alternative: PowerState; then: PendingDecision | null }
   /** Itars PI：盖亚阶段可反复弃 4 gaia power 换科技板。 */
   | { kind: 'itars-gaia'; player: PlayerIndex }
   /** Terrans PI：盖亚阶段把 gaia 区 power 当资源兑换。 */
@@ -484,6 +486,16 @@ export type SetupStage =
   | 'boosters'; // 选起始助推器（倒序）
 
 export interface GameConfig {
+  /** 新局按实体标记支付，盖亚计划从 I 区起扣。未标记的旧记录沿用创建时的支付规则。 */
+  powerTokenRules?: 'standard' | 'legacy';
+  /** 塔克隆充能。legacy 沿用旧顺序，standard 开放被动择序，active-choice 也开放主行动奖励择序。 */
+  taklonsChargeRules?: 'active-choice' | 'standard' | 'legacy';
+  /** 联邦走线版本。multi-group 也计算多个必需建筑群的最少卫星。 */
+  federationRoutes?: 'multi-group' | 'standard' | 'legacy';
+  /** standard 开放空间站入邦与原联邦领奖，minimal-extensions 也校验扩建成员和卫星费用。 */
+  ivitsFederationRules?: 'minimal-extensions' | 'standard' | 'legacy';
+  /** 失落星按放置时的射程和 QIC 计费，并入相邻的己方联邦。 */
+  lostPlanetRules?: 'standard' | 'legacy';
   playerCount: number;
   seed: number;
   /** 每座位种族（长度 = playerCount）。 */
@@ -724,21 +736,29 @@ export type FreeConversionId =
   | 'nevlas-pw2-2c' // Nevlas PI：2pw→2c（便利兑换，1 token 当 2 不找零）
   | 'taklons-pw3-3c'; // Taklons：3pw→3c（脑石可按 3 点一次支付）
 
+export interface ChargeOrder {
+  /** 同一区内优先移动脑石。 */
+  brainstoneFirst?: true;
+  /** 塔克隆研究所送的豆在充能之后入 I 区。 */
+  tokenAfterCharge?: true;
+}
+
 /** 设置/响应行动。 */
 export type SetupAction =
   | { type: 'place-initial-mine'; hex: HexKey }
   | { type: 'choose-booster'; booster: BoosterId };
 
 export type ResponseAction =
-  | {
+  | (ChargeOrder & {
       type: 'charge';
       /**
        * 部分接受量（harness 对拍覆盖；缺省=邀约全量）。
-       * 枚举个数不变（只产出全量接受）；带 amount 的行动需 assumeLegal 应用。
+       * 枚举只产出所选顺序下的全量接受；带 amount 的行动需 assumeLegal 应用。
        */
       amount?: number;
-    }
+    })
   | { type: 'decline-charge' }
+  | { type: 'brainstone-charge'; destination: PowerState['brainstone'] }
   | {
       type: 'itars-gaia-tech';
       /** 标准板 id；null + 无 advTechTile = 结束盖亚阶段决策。 */

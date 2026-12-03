@@ -13,11 +13,11 @@
  * 联邦类别为列表模式：完整枚举逐条列出（"N 星球+M 卫星 → 标记名"）。
  */
 import type { ReactElement } from 'react';
-import type { Action, GameState, PlayerIndex } from '@gaia/engine';
+import { previewPassiveCharge, type Action, type GameState, type PlayerIndex } from '@gaia/engine';
 import { actorOf } from '@gaia/protocol';
 import type { FilteredState } from '@gaia/protocol';
 import { tinkeringTileImage } from '../assets';
-import { factionName } from './display';
+import { factionName, POWER_AREA_NAMES } from './display';
 import {
   categoryDef,
   currentQuestion,
@@ -149,7 +149,11 @@ export function ActionBar({
   // ---- 未在选择中：pending / setup / 等待提示 ----
   const chargeOffer =
     pending?.kind === 'charge' && pending.queue[0]?.player === seat ? pending.queue[0] : null;
-  const chargeAction = findResponse(legalActions, 'charge');
+  const chargeOptions = chargeOffer === null ? [] : legalActions.flatMap(action => {
+    if (action.type !== 'charge') return [];
+    const preview = previewPassiveCharge(state.players[seat]!, action.amount ?? chargeOffer.amount, action, state.config.taklonsChargeRules ?? 'legacy');
+    return [{ action, ...preview }];
+  });
   const declineAction = findResponse(legalActions, 'decline-charge');
   const terransDone = findResponse(legalActions, 'terrans-gaia-done');
   const incomeTokensFirst = legalActions.find(
@@ -159,27 +163,15 @@ export function ActionBar({
     (a): a is Extract<Action, { type: 'income-order' }> => a.type === 'income-order' && a.order === 'charge-first',
   );
 
-  // 蹭能显示量 = min(邀约量, 实际可充 token 数)：计费按实际充入量−1，显示同步封顶；
-  // taklons PI 会先 +1 token 计入。引擎邀约量保持建筑 pv 原文（重放兼容），
-  // 不能直接用于显示（可充数不足时按原文会虚高）。
-  const chargeableTokens = (idx: PlayerIndex): number => {
-    const pw = state.players[idx]?.power;
-    if (pw === undefined) return 0;
-    const taklonsPi = state.players[idx]?.faction === 'taklons' && state.players[idx]?.buildings.pi === 0;
-    return pw.bowl1 + pw.bowl2 + (pw.brainstone === 'bowl1' || pw.brainstone === 'bowl2' ? 1 : 0) + (taklonsPi ? 1 : 0);
-  };
-  const chargeDisplay =
-    chargeOffer !== null
-      ? { amount: Math.min(chargeOffer.amount, chargeableTokens(chargeOffer.player)) }
-      : null;
-
   const pendingText = (() => {
     if (pending === null) return null;
     switch (pending.kind) {
+      case 'brainstone-charge':
+        return pending.player === seat ? '选择充能后的脑石位置' : '等待塔克隆分配充能';
       case 'charge':
-        return chargeDisplay !== null
-          ? `对手在附近建矿：你可充能 ${chargeDisplay.amount} 能量（代价 ${Math.max(0, chargeDisplay.amount - 1)} 分）`
-          : `等待对手响应充能邀约（${pending.queue.length} 人）…`;
+        if (!chargeOptions.length) return `等待对手响应充能邀约（${pending.queue.length} 人）…`;
+        if (chargeOptions.length > 1) return '选择充能后的魔力分布';
+        return `对手在附近建造，你可充能 ${chargeOptions[0]!.amount} 能量（代价 ${chargeOptions[0]!.vpCost} 分）`;
       case 'itars-gaia':
         return pending.player === seat ? '伊塔星人盖亚阶段：可弃 4 盖亚能量换科技板' : '等待伊塔星人盖亚阶段决策…';
       case 'terrans-gaia':
@@ -212,11 +204,25 @@ export function ActionBar({
       {pendingText !== null ? (
         <div className="pending-banner" data-testid="pending-banner">
           <span>{pendingText}</span>
-          {chargeDisplay !== null && chargeAction !== undefined ? (
-            <button type="button" className="btn-primary" data-testid="charge-accept" onClick={() => onSubmit(chargeAction)}>
-              充能（-{Math.max(0, chargeDisplay.amount - 1)} 分）
-            </button>
-          ) : null}
+          {chargeOptions.map(({ action, player, amount, vpCost }, i) => {
+            const { bowl1, bowl2, bowl3, brainstone } = player.power;
+            const area = POWER_AREA_NAMES[brainstone];
+            return (
+              <button key={i} type="button" className="btn-primary" data-testid={i === 0 ? 'charge-accept' : `charge-accept-${i}`} onClick={() => onSubmit(action)}>
+                {chargeOptions.length === 1 ? `充能（-${vpCost} 分）` :
+                  `充 ${amount}（-${vpCost} 分）· 豆 I/II/III：${bowl1}/${bowl2}/${bowl3} · 脑石 ${area}`}
+              </button>
+            );
+          })}
+          {pending?.kind === 'brainstone-charge' && pending.player === seat && legalActions.map(action => {
+            if (action.type !== 'brainstone-charge') return null;
+            const power = action.destination === pending.alternative.brainstone ? pending.alternative : state.players[seat]!.power;
+            return (
+              <button key={action.destination} type="button" className="btn-primary" onClick={() => onSubmit(action)}>
+                {`脑石 ${POWER_AREA_NAMES[action.destination]} · 豆 I/II/III：${power.bowl1}/${power.bowl2}/${power.bowl3}`}
+              </button>
+            );
+          })}
           {chargeOffer !== null && declineAction !== undefined ? (
             <button type="button" className="btn-ghost" data-testid="charge-decline" onClick={() => onSubmit(declineAction)}>
               放弃

@@ -45,12 +45,12 @@ export function buildMap(
   }
   const map: Record<HexKey, HexState> = {};
   for (let i = 0; i < sectorIds.length; i++) {
-    const sectorId = sectorIds[i] as SectorId;
+    const sectorId = sectorIds[i]! as SectorId;
     const def = SECTORS[sectorId];
-    const center = centers[i];
-    const rotation = rotations[i];
-    if (def === undefined || center === undefined || rotation === undefined) {
-      throw new Error(`buildMap: 未知扇区 id: ${String(sectorIds[i])}`);
+    const center = centers[i]!;
+    const rotation = rotations[i]!;
+    if (def === undefined || center === undefined) {
+      throw new Error(`buildMap: 未知扇区 id: ${String(sectorId)}`);
     }
     for (let j = 0; j < SECTOR_POSITIONS.length; j++) {
       // SECTOR_POSITIONS 是扇区相对坐标：先加 center 得绝对坐标，再绕 center 旋转。
@@ -70,12 +70,50 @@ export function buildMap(
   return map;
 }
 
+// 地图键集合在 setup 建图后恒定（运行期只改格内字段、不增删格）。
+// 以下 WeakMap 均以 map 对象身份为键：cloneState 产生新 map 后自动重建，不影响 stableStringify。
+const keysByMap = new WeakMap<Record<HexKey, HexState>, HexKey[]>();
+
+/** 地图全部 hex 键（按建图顺序缓存；调用方不得原地修改返回数组）。 */
+export function mapKeys(map: Record<HexKey, HexState>): HexKey[] {
+  let keys = keysByMap.get(map);
+  if (keys === undefined) {
+    keys = Object.keys(map) as HexKey[];
+    keysByMap.set(map, keys);
+  }
+  return keys;
+}
+
+const neighborsByMap = new WeakMap<Record<HexKey, HexState>, Map<HexKey, HexKey[]>>();
+const adjacentKeys = new Map<HexKey, HexKey[]>();
+
+/** 图内相邻 hex（只返回地图中存在的格；按 map 键集合缓存，调用方不得原地修改返回数组）。 */
+export function mapNeighbors(map: Record<HexKey, HexState>, hex: HexKey): HexKey[] {
+  let cache = neighborsByMap.get(map);
+  if (cache === undefined) {
+    cache = new Map();
+    neighborsByMap.set(map, cache);
+  }
+  const hit = cache.get(hex);
+  if (hit !== undefined) return hit;
+  let all = adjacentKeys.get(hex);
+  if (all === undefined) {
+    all = hexNeighbors(parseHexKey(hex)).map(hexKey);
+    if (adjacentKeys.size >= 4096) adjacentKeys.clear();
+    adjacentKeys.set(hex, all);
+  }
+  const neighbors = all.filter(key => map[key] !== undefined);
+  cache.set(hex, neighbors);
+  return neighbors;
+}
+
 /**
- * 地图合法性（german 规则，参照 reference map.ts isValid）：
+ * 地图合法性（german 规则，参照参考引擎 map.ts isValid）：
  * 任意两个相邻 hex 不得是同种母星类型；gaia/transdim/empty（及非母星类型）豁免。
  */
 export function isValidMap(map: Record<HexKey, HexState>): boolean {
-  for (const [key, hex] of Object.entries(map) as [HexKey, HexState][]) {
+  for (const key of mapKeys(map)) {
+    const hex = map[key]!;
     if (!isHomePlanet(hex.planet)) {
       continue;
     }
@@ -90,16 +128,23 @@ export function isValidMap(map: Record<HexKey, HexState>): boolean {
   return true;
 }
 
-/** 图内相邻 hex（只返回地图中存在的格）。 */
-export function mapNeighbors(map: Record<HexKey, HexState>, hex: HexKey): HexKey[] {
-  const out: HexKey[] = [];
-  for (const nb of hexNeighbors(parseHexKey(hex))) {
-    const key = hexKey(nb);
-    if (map[key] !== undefined) {
-      out.push(key);
+const radiusTwoKeys = new Map<HexKey, HexKey[]>();
+
+/** 半径二内的图内格（含中心），按轴坐标排列。用于与遍历顺序无关的邻域统计。 */
+export function hexesWithinTwo(map: Record<HexKey, HexState>, center: HexKey): HexKey[] {
+  let disk = radiusTwoKeys.get(center);
+  if (disk === undefined) {
+    const { q, r } = parseHexKey(center);
+    disk = [];
+    for (let dq = -2; dq <= 2; dq++) {
+      for (let dr = Math.max(-2, -dq - 2); dr <= Math.min(2, -dq + 2); dr++) {
+        disk.push(hexKey({ q: q + dq, r: r + dr }));
+      }
     }
+    if (radiusTwoKeys.size >= 4096) radiusTwoKeys.clear();
+    radiusTwoKeys.set(center, disk);
   }
-  return out;
+  return disk.filter(key => map[key] !== undefined);
 }
 
 /** 距 center（含自身）dist 格以内的图内 hex。 */
@@ -110,7 +155,7 @@ export function hexesWithin(
 ): HexKey[] {
   const c = parseHexKey(center);
   const out: HexKey[] = [];
-  for (const key of Object.keys(map) as HexKey[]) {
+  for (const key of mapKeys(map)) {
     if (hexDistance(c, parseHexKey(key)) <= dist) {
       out.push(key);
     }
@@ -144,9 +189,10 @@ export function playerBuildings(
   player: PlayerIndex,
 ): { hex: HexKey; building: HexBuilding }[] {
   const out: { hex: HexKey; building: HexBuilding }[] = [];
-  for (const [key, hex] of Object.entries(map) as [HexKey, HexState][]) {
-    if (hex.building !== undefined && hex.building.player === player) {
-      out.push({ hex: key, building: hex.building });
+  for (const key of mapKeys(map)) {
+    const building = map[key]!.building;
+    if (building !== undefined && building.player === player) {
+      out.push({ hex: key, building });
     }
   }
   return out;
@@ -161,16 +207,14 @@ export function colonizedHexes(
   player: PlayerIndex,
 ): HexKey[] {
   const out: HexKey[] = [];
-  for (const [key, hex] of Object.entries(map) as [HexKey, HexState][]) {
+  for (const key of mapKeys(map)) {
+    const hex = map[key]!;
     if (hex.additionalMine === player) {
       out.push(key);
       continue;
     }
-    if (
-      hex.building !== undefined &&
-      hex.building.player === player &&
-      BUILDING_POWER_VALUE[hex.building.type] > 0
-    ) {
+    const building = hex.building;
+    if (building !== undefined && building.player === player && BUILDING_POWER_VALUE[building.type] > 0) {
       out.push(key);
     }
   }

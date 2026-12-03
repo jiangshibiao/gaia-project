@@ -380,6 +380,20 @@ describe('探索飞船', () => {
     );
     expect(next.players[1]!.vp).toBe(15);
     expect(next.players[1]!.power.brainstone).toBe('gaia');
+    const sameRound = structuredClone(next);
+    sameRound.turnHold = null;
+    sameRound.currentPlayerIdx = 1;
+    sameRound.players[1]!.resources.qic = 10;
+    expect(legalOf(sameRound).some(a => a.type === 'explore-ship')).toBe(false);
+    sameRound.config.powerTokenRules = 'legacy';
+    expect(legalOf(sameRound).some(a => a.type === 'explore-ship')).toBe(true);
+    sameRound.config.powerTokenRules = 'standard';
+    const power = sameRound.players[1]!.power;
+    power.brainstone = 'none';
+    const withoutStone = legalOf(sameRound).find(a => a.type === 'explore-ship')!;
+    expect(applyAction(sameRound, withoutStone).players[1]!.power).toMatchObject({ brainstone: 'none', gaia: power.gaia + 1 });
+    sameRound.players[1]!.power.brainstone = 'bowl1';
+    expect(legalOf(sameRound).some(a => a.type === 'explore-ship')).toBe(true);
     // nevlas：5vp + 弃 1pw（任一区；规范化 I→II→III）
     next = endTurn(next);
     expect(next.currentPlayerIdx).toBe(2);

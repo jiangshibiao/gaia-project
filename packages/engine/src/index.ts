@@ -8,12 +8,15 @@
 export type * from './types.js';
 
 // 开局与 setup 推进
-export { newGame, advanceSetup } from './setup.js';
+export { recordedGameConfig, newGame, advanceSetup } from './setup.js';
 
 // 行动系统：枚举 / 应用 / 自对弈
 export { enumerateActions } from './enumerate.js';
 export { applyAction, settleSetupSkips, type ApplyOptions } from './apply.js';
-export { applyGain, gainPowerTokensToBowl3, gainResources } from './state.js';
+export { cloneState } from './clone.js';
+export { MAX_CREDITS, MAX_KNOWLEDGE, MAX_ORE, applyGain, gainPowerTokensToBowl3, gainResources, moveGaiaPowerToBowl, powerTokensInCycle, spendablePower } from './state.js';
+export { previewIncomeOrder } from './actions/income.js';
+export { incomeCanFullyCharge } from './turn.js';
 export { RandomAgent, playGame, MAX_STEPS, type PlayerAgent } from './agents/random.js';
 
 // 确定性随机 / 序列化 / 错误
@@ -22,14 +25,16 @@ export { stableStringify } from './serialize.js';
 export { IllegalActionError } from './errors.js';
 
 // 计分与建筑 pv（测试与消费方查询用）
-export { countUnits, finalCount, finalResourceVp, finalScoring } from './score.js';
-export { buildingPowerValue } from './actions/charge.js';
-export { federationPvOf, enumerateFederationShapes, type FederationShape } from './actions/federation.js';
-export { rangeOf, terraformStepsFor } from './actions/mine.js';
-export { lostPlanetCandidates } from './actions/research.js';
-export { upgradeCost } from './actions/upgrade.js';
+export { cashOutVp, roundPassVp, countUnits, finalCount, finalResourceVp, finalScoring } from './score.js';
+export { buildingPowerValue, passiveChargeQuote, previewActionCharge, previewPassiveCharge } from './actions/charge.js';
+export { nearbyFederationAdditions, federationPvOf, enumerateFederationShapes, enumerateFormFederation, federationSatelliteBudget, createFederationQuote, type FederationShape } from './actions/federation.js';
+export { computeMineTarget, enumerateBuildMine, rangeOf, rangeSources, terraformStepsFor } from './actions/mine.js';
+export { lostPlanetAccess, lostPlanetCandidates, trackAdvanceBlocked } from './actions/research.js';
+export { enumerateUpgrade, upgradeCost } from './actions/upgrade.js';
+export { enumerateFreeActions } from './actions/free.js';
+export { enumerateResearch } from './actions/research.js';
 export { enumerateBoardActions } from './actions/board-actions.js';
-export { enumerateShipActions } from './actions/ships.js';
+export { enumerateInspectArtifact, enumerateShipActions } from './actions/ships.js';
 
 // hex 几何工具
 export {
@@ -51,8 +56,10 @@ export {
 export {
   buildMap,
   isValidMap,
+  mapKeys,
   mapNeighbors,
   hexesWithin,
+  hexesWithinTwo,
   minDistanceToAny,
   playerBuildings,
   colonizedHexes,

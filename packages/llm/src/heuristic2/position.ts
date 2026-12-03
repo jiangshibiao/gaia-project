@@ -19,13 +19,14 @@ import {
   FEDERATION_TOKENS,
   FREE_CONVERSIONS,
   applyAction,
+  cloneState,
   enumerateActions,
   colonizedHexes,
   countUnits,
   finalCount,
   finalResourceVp,
   gainResources,
-  hexesWithin,
+  hexesWithinTwo,
   rangeOf,
   type FinalCondition,
   type Action,
@@ -35,6 +36,7 @@ import {
   type PlayerIndex,
   type ResearchTrack,
   type ResourceGain,
+  powerTokensInCycle,
 } from '@gaia/engine';
 import type { Cfg, DeepPartial } from './cfg.js';
 import type { EvalCtx } from './context.js';
@@ -141,7 +143,7 @@ function federationSatelliteDeficit(ctx: EvalCtx): number {
   const p = ctx.me;
   const available = p.faction === 'ivits'
     ? p.resources.qic
-    : p.power.bowl1 + p.power.bowl2 + p.power.bowl3 + (p.power.brainstone !== 'none' ? 1 : 0);
+    : powerTokensInCycle(p, ctx.state.config.powerTokenRules);
   return Math.max(0, min - available) * weight;
 }
 
@@ -180,7 +182,7 @@ function leechPotential(ctx: EvalCtx): number {
   let sources = 0;
   const unique = new Set<HexKey>();
   for (const own of colonizedHexes(ctx.state.map, ctx.seat)) {
-    for (const h of hexesWithin(ctx.state.map, own, 2)) {
+    for (const h of hexesWithinTwo(ctx.state.map, own)) {
       const opponents = opponentChargeOwners(ctx.state, ctx.seat, ctx.state.map[h]!);
       sources += opponents.length;
       if (opponents.length > 0) unique.add(h);
@@ -212,9 +214,10 @@ function pendingChargeValue(ctx: EvalCtx): number {
   if (ctx.state.pending?.kind !== 'charge') return 0;
   const offer = ctx.state.pending.queue.find((candidate) => candidate.player === ctx.seat);
   if (offer === undefined) return 0;
-  const projected = structuredClone(ctx.state);
+  const projected = cloneState(ctx.state);
   projected.pending = { kind: 'charge', queue: [offer] };
-  return Math.max(0, scoreAction(evalCtx(projected, ctx.seat, ctx.cfg), { type: 'charge' }));
+  const projectedCtx = evalCtx(projected, ctx.seat, ctx.cfg);
+  return Math.max(0, ...enumerateActions(projected, ctx.seat).map(action => scoreAction(projectedCtx, action)));
 }
 
 /** 当前推进片尚未结算的 Pass VP（终局已入账时引擎会清空 booster）。 */
@@ -275,7 +278,7 @@ export function firaksRealPiValuePerRound(ctx: EvalCtx): number {
   if (mult === 0 || ctx.state.pending !== null || ctx.state.phase !== 'action') return fallback;
   const cached = FIRAKS_LOOP_CACHE.get(ctx);
   if (cached !== undefined) return cached * remaining;
-  const planning = used ? structuredClone(ctx.state) : ctx.state;
+  const planning = used ? cloneState(ctx.state) : ctx.state;
   planning.players[ctx.seat]!.roundAbilityUsed = planning.players[ctx.seat]!.roundAbilityUsed.filter((id) => id !== 'firaks-down');
   const planningCtx = used ? evalCtx(planning, ctx.seat, ctx.cfg) : ctx;
   let bestDown: Extract<Action, { type: 'special-action' }> | null = null;
@@ -389,7 +392,9 @@ export function evaluatePosition(ctx: EvalCtx): number {
   }
   // 收入 NPV（默认折减——与行动分的收入增量口径重叠，见文件头说明）。
   const directPower = p.artifacts.filter((a) => a.id === 'art-pwt').length * 2;
-  const incomeValue = projectedIncomeValue(ctx) + directPower * R.spendPower;
+  const machineIncome = ctx.cfg.research.baltaksMachineIncome && ctx.variant === 'lostFleet' && p.faction === 'baltaks'
+    ? (p.gaiaformers.available + p.gaiaformers.inGaia) * qicUnitValue(ctx) : 0;
+  const incomeValue = projectedIncomeValue(ctx) + directPower * R.spendPower + machineIncome;
   v += incomeValue * ctx.roundsLeft * phaseCfg.incomeMult * ctx.cfg.leaf.incomeMult;
   // 研究轨终局里程碑（终局才结算，未入账）。
   for (const t of Object.keys(p.research) as ResearchTrack[]) {

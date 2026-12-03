@@ -17,9 +17,10 @@ import type {
   TinkeringTileId,
 } from '../types.js';
 import type { HexKey } from '../hex.js';
+import { mapKeys } from '../map.js';
 import { TINKERING_TILES, tinkeringGroupForRound } from '../data/lostfleet.js';
 import { player } from '../state.js';
-import { applyBuildMine, computeMineTarget } from './mine.js';
+import { applyBuildMine, computeMineTarget, rangeSources } from './mine.js';
 import { applyTechTileChoice, enumerateTechTileChoices, settlePendingAfter, type TechTileChoice } from './tech.js';
 
 // ---------------------------------------------------------------------------
@@ -162,7 +163,7 @@ export function applyGainTechTile(
   }
   const result = applyTechTileChoice(state, idx, choice);
   const offers = [...result.offers, ...pending.thenCharge];
-  settlePendingAfter(state, idx, offers, { freeMine: result.freeMine });
+  settlePendingAfter(state, idx, offers, result);
 }
 
 // ---------------------------------------------------------------------------
@@ -177,8 +178,9 @@ export function freeMineTargets(state: GameState, idx: PlayerIndex): HexKey[] {
   }
   const p = state.players[idx]!;
   const out: HexKey[] = [];
-  for (const key of Object.keys(state.map) as HexKey[]) {
-    const t = computeMineTarget(state, idx, key, pending.opts);
+  const sources = rangeSources(state, idx);
+  for (const key of mapKeys(state.map)) {
+    const t = computeMineTarget(state, idx, key, pending.opts, sources);
     if (t !== null && p.resources.ore >= t.ore && p.resources.credits >= t.credits && p.resources.qic >= t.qic) {
       out.push(key);
     }

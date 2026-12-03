@@ -1,6 +1,7 @@
-import { applyAction, BOARD_ACTIONS, enumerateActions, stableStringify, type Action, type GameState } from '@gaia/engine';
+import { applyAction, BOARD_ACTIONS, enumerateActions, SHIP_ACTIONS, stableStringify, type Action, type GameState } from '@gaia/engine';
 import type { Cfg, DeepPartial } from './cfg.js';
 import { evalCtx, type EvalCtx } from './context.js';
+import { closingValue } from './endgame.js';
 import { evaluateState } from './position.js';
 import { pruneCandidates, safeScore, scoredActions } from './lookahead.js';
 import { nextOwnMain } from './upgrade-pair.js';
@@ -172,10 +173,10 @@ export function bestResourceUpgradeFollowUp(
   overrides?: DeepPartial<Cfg>,
 ): ResourceUpgradeFollowUp | null {
   const la = ctx.cfg.lookahead;
-  if (
-    la.resourceUpgradeMult <= 0 || action.type !== 'power-action' ||
-    BOARD_ACTIONS[action.action].effect.kind !== 'gain' || applied.phase !== 'action'
-  ) return null;
+  const isBoardGain = action.type === 'power-action' && BOARD_ACTIONS[action.action].effect.kind === 'gain';
+  const isShipGain = action.type === 'ship-action' && SHIP_ACTIONS[action.action].effect.kind === 'gain';
+  const mult = isBoardGain ? la.resourceUpgradeMult : isShipGain ? la.shipGainFollowUpMult : 0;
+  if (mult <= 0 || applied.phase !== 'action') return null;
   const existing = new Set(
     enumerateActions(ctx.state, ctx.seat)
       .filter((candidate) => candidate.type === 'upgrade')
@@ -200,11 +201,157 @@ export function bestResourceUpgradeFollowUp(
     try {
       const state = applyAction(before, follow, { assumeLegal: true });
       const value = firstScore * la.actionWeight +
-        la.resourceUpgradeMult * candidate.score * la.actionWeight +
+        mult * candidate.score * la.actionWeight +
         la.leafWeight * evaluateState(state, ctx.seat, overrides);
       if (best === null || value > best.value) best = { action: follow, state, value };
     } catch {
       // 只保留能真实结算的新升级。
+    }
+  }
+  return best;
+}
+
+export interface ShipGainTechFollowUp {
+  action: Extract<Action, { type: 'ship-action' }>;
+  state: GameState;
+  value: number;
+}
+
+/** 只评价 ship-2c1q 补足 QIC 后新解锁的叛乱号购片，拿板 pending 按真实候选结清。 */
+export function bestShipGainTechFollowUp(
+  ctx: EvalCtx,
+  action: Action,
+  applied: GameState,
+  overrides?: DeepPartial<Cfg>,
+): ShipGainTechFollowUp | null {
+  const la = ctx.cfg.lookahead;
+  if (
+    la.shipGainFollowUpMult <= 0 || ctx.state.round > 4 ||
+    action.type !== 'ship-action' || SHIP_ACTIONS[action.action].effect.kind !== 'gain' ||
+    applied.phase !== 'action'
+  ) return null;
+  const existing = new Set(
+    enumerateActions(ctx.state, ctx.seat)
+      .filter((candidate) => candidate.type === 'ship-action' && candidate.action === 'ship-tech-tile')
+      .map((candidate) => (candidate as Extract<Action, { type: 'ship-action' }>).ship),
+  );
+  let before: GameState | null;
+  try {
+    before = nextOwnMain(applied, ctx.seat);
+  } catch {
+    return null;
+  }
+  if (before === null) return null;
+  const legal = enumerateActions(before, ctx.seat).filter(
+    (candidate): candidate is Extract<Action, { type: 'ship-action' }> =>
+      candidate.type === 'ship-action' && candidate.action === 'ship-tech-tile' && !existing.has(candidate.ship),
+  );
+  if (legal.length === 0) return null;
+  const nextCtx = evalCtx(before, ctx.seat, overrides);
+  const firstScore = safeScore(ctx, action);
+  let best: ShipGainTechFollowUp | null = null;
+  for (const candidate of scoredActions(nextCtx, legal, false)) {
+    const follow = candidate.action as Extract<Action, { type: 'ship-action' }>;
+    try {
+      const s1 = applyAction(before, follow, { assumeLegal: true });
+      let terminal = s1;
+      if (s1.pending?.kind === 'gain-tech-tile') {
+        const tileCtx = evalCtx(s1, ctx.seat, overrides);
+        const choices = pruneCandidates(tileCtx, scoredActions(tileCtx, enumerateActions(s1, ctx.seat), false)).slice(0, 2);
+        let bestTile: { state: GameState; value: number } | null = null;
+        for (const choice of choices) {
+          const next = applyAction(s1, choice.action, { assumeLegal: true });
+          const value = choice.score + la.leafWeight * evaluateState(next, ctx.seat, overrides);
+          if (bestTile === null || value > bestTile.value) bestTile = { state: next, value };
+        }
+        if (bestTile === null) continue;
+        terminal = bestTile.state;
+      }
+      const value = firstScore * la.actionWeight +
+        la.shipGainFollowUpMult * candidate.score * la.actionWeight +
+        la.leafWeight * evaluateState(terminal, ctx.seat, overrides);
+      if (best === null || value > best.value) best = { action: follow, state: terminal, value };
+    } catch {
+      // 只保留能真实结清的购片链。
+    }
+  }
+  return best;
+}
+
+export interface ClosingResourceBuildFollowUp {
+  action: Extract<Action, { type: 'upgrade' | 'build-mine' }>;
+  state: GameState;
+  value: number;
+}
+
+/** R5–R6 收官：只评价资源行动后新解锁的建矿/升级，两手终态统一用 closingValue 计价。 */
+export function bestClosingResourceBuildFollowUp(
+  ctx: EvalCtx,
+  action: Action,
+  applied: GameState,
+  overrides?: DeepPartial<Cfg>,
+): ClosingResourceBuildFollowUp | null {
+  const la = ctx.cfg.lookahead;
+  const mult = la.closingResourceChainMult;
+  const isBoardGain = action.type === 'power-action' && BOARD_ACTIONS[action.action].effect.kind === 'gain';
+  const isShipGain = action.type === 'ship-action' && SHIP_ACTIONS[action.action].effect.kind === 'gain';
+  if (mult <= 0 || ctx.state.round < 5 || (!isBoardGain && !isShipGain) || applied.phase !== 'action') return null;
+  const closingWeight = ctx.cfg.leaf.endgameActionWeight ?? 0;
+  const evalClosing = (s: GameState): number => closingValue(
+    s, ctx.seat, ctx.state, ctx.cfg.leaf.endgameResearchBudget, ctx.cfg.leaf.endgamePrivateActions, ctx.cfg.leaf.endgameFutureMult, ctx.cfg.leaf.endgameOreSatelliteMult,
+  );
+  const existing = new Set(
+    enumerateActions(ctx.state, ctx.seat)
+      .filter(c => c.type === 'upgrade' || c.type === 'build-mine')
+      .map(c => stableStringify(c)),
+  );
+  let before: GameState | null;
+  try {
+    before = nextOwnMain(applied, ctx.seat);
+  } catch {
+    return null;
+  }
+  if (before === null) return null;
+  const legal = enumerateActions(before, ctx.seat).filter(
+    (c): c is Extract<Action, { type: 'upgrade' | 'build-mine' }> =>
+      (c.type === 'upgrade' || c.type === 'build-mine') && !existing.has(stableStringify(c)),
+  );
+  if (legal.length === 0) return null;
+  const nextCtx = evalCtx(before, ctx.seat, overrides);
+  const firstScore = safeScore(ctx, action);
+  let best: ClosingResourceBuildFollowUp | null = null;
+  for (const candidate of pruneCandidates(nextCtx, scoredActions(nextCtx, legal, false)).slice(0, 4)) {
+    const follow = candidate.action as Extract<Action, { type: 'upgrade' | 'build-mine' }>;
+    try {
+      let terminal = applyAction(before, follow, { assumeLegal: true });
+      if (terminal.pending?.kind === 'gain-tech-tile') {
+        const tileCtx = evalCtx(terminal, ctx.seat, overrides);
+        const choices = pruneCandidates(tileCtx, scoredActions(tileCtx, enumerateActions(terminal, ctx.seat), false)).slice(0, 3);
+        let bestTile: { state: GameState; value: number } | null = null;
+        for (const choice of choices) {
+          const next = applyAction(terminal, choice.action, { assumeLegal: true });
+          const value = evalClosing(next) + closingWeight * choice.score;
+          if (bestTile === null || value > bestTile.value) bestTile = { state: next, value };
+        }
+        if (bestTile === null) continue;
+        terminal = bestTile.state;
+      }
+      for (let guard = 0; guard < 8 && terminal.pending?.kind === 'charge'; guard++) {
+        const offer = terminal.pending.queue[0];
+        if (offer === undefined) { terminal.pending = null; break; }
+        if (offer.player !== ctx.seat) {
+          terminal = applyAction(terminal, { type: 'decline-charge' }, { assumeLegal: true });
+        } else {
+          const chargeCtx = evalCtx(terminal, ctx.seat, overrides);
+          const response = scoredActions(chargeCtx, enumerateActions(terminal, ctx.seat), false)[0]!.action;
+          terminal = applyAction(terminal, response, { assumeLegal: true });
+        }
+      }
+      if (terminal.pending !== null) continue;
+      const value = evalClosing(terminal) + closingWeight * (firstScore + mult * candidate.score);
+      if (best === null || value > best.value) best = { action: follow, state: terminal, value };
+    } catch {
+      // 只保留能真实结清的建设链。
     }
   }
   return best;

@@ -70,6 +70,34 @@ function expectSessionError(fn: () => unknown, code: string): void {
 }
 
 describe('GameSession', () => {
+  it('新局落库后沿用实体支付，未标记的旧局恢复原支付规则', () => {
+    const db = openDb(':memory:');
+    const cfg: GameConfig = { ...configFor(2, 42), factions: ['terrans', 'taklons'] };
+    new GameSession(db, 'power-rules', cfg, seatsFor(2));
+    expect(GameSession.restore(db, 'power-rules')?.state.config.powerTokenRules).toBe('standard');
+    expect(GameSession.restore(db, 'power-rules')?.state.config.taklonsChargeRules).toBe('active-choice');
+    db.$client.prepare("UPDATE games SET config = json_set(config, '$.game.taklonsChargeRules', 'standard') WHERE id = ?").run('power-rules');
+    expect(GameSession.restore(db, 'power-rules')?.state.config.taklonsChargeRules).toBe('standard');
+    db.$client.prepare("UPDATE games SET config = json_remove(config, '$.game.taklonsChargeRules') WHERE id = ?").run('power-rules');
+    expect(GameSession.restore(db, 'power-rules')?.state.config).toMatchObject({ powerTokenRules: 'standard', taklonsChargeRules: 'legacy' });
+    db.$client.prepare("UPDATE games SET config = json_remove(config, '$.game.powerTokenRules') WHERE id = ?").run('power-rules');
+    expect(GameSession.restore(db, 'power-rules')?.state.config.powerTokenRules).toBe('legacy');
+    expect(GameSession.restore(db, 'power-rules')?.state.config.federationRoutes).toBe('multi-group');
+    db.$client.prepare("UPDATE games SET config = json_set(config, '$.game.federationRoutes', 'standard') WHERE id = ?").run('power-rules');
+    expect(GameSession.restore(db, 'power-rules')?.state.config.federationRoutes).toBe('standard');
+    db.$client.prepare("UPDATE games SET config = json_remove(config, '$.game.federationRoutes') WHERE id = ?").run('power-rules');
+    expect(GameSession.restore(db, 'power-rules')?.state.config.federationRoutes).toBe('legacy');
+    expect(GameSession.restore(db, 'power-rules')?.state.config.ivitsFederationRules).toBe('minimal-extensions');
+    db.$client.prepare("UPDATE games SET config = json_set(config, '$.game.ivitsFederationRules', 'standard') WHERE id = ?").run('power-rules');
+    expect(GameSession.restore(db, 'power-rules')?.state.config.ivitsFederationRules).toBe('standard');
+    db.$client.prepare("UPDATE games SET config = json_remove(config, '$.game.ivitsFederationRules') WHERE id = ?").run('power-rules');
+    expect(GameSession.restore(db, 'power-rules')?.state.config.ivitsFederationRules).toBe('legacy');
+    expect(GameSession.restore(db, 'power-rules')?.state.config.lostPlanetRules).toBe('standard');
+    db.$client.prepare("UPDATE games SET config = json_remove(config, '$.game.lostPlanetRules') WHERE id = ?").run('power-rules');
+    expect(GameSession.restore(db, 'power-rules')?.state.config.lostPlanetRules).toBe('legacy');
+    db.$client.close();
+  });
+
   it('整局随机对局：每步落库、seq 从 0 连续、final_state 与重放逐字节一致、restore 与内存态相等', () => {
     const db = openDb(':memory:');
     const config = configFor(2, 42);

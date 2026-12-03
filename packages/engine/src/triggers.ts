@@ -3,7 +3,7 @@
  * + 种族能力，结算 VP/资源。
  *
  * 已实现事件：onMineBuilt / onTerraformSteps / onResearchAdvance /
- * onFederationFormed / onPass / onUpgrade（升 ts：score5/score8/advtech15；
+ * onFederationFormed / onUpgrade（升 ts：score5/score8/advtech15；
  * 升 lab：scorelf3；升 PI/学院：score7/score10）。
  */
 import type { GameState, PlayerIndex, ResearchTrack } from './types.js';
@@ -124,21 +124,6 @@ export function onFederationFormed(state: GameState, idx: PlayerIndex): void {
   const vp = roundScoringVp(state, 'form-federation');
   if (vp !== 0) {
     addVp(player(state, idx), vp);
-  }
-}
-
-/** Pass 触发：高级科技板的 pass 效果。 */
-export function onPass(state: GameState, idx: PlayerIndex): void {
-  const p = player(state, idx);
-  let vp = 0;
-  for (const a of p.advTechTiles) {
-    const eff = ADV_TECH_TILES[a.id].effect;
-    if (eff.kind === 'pass' && eff.per !== undefined) {
-      vp += countUnits(state, idx, eff.per) * (eff.perGain?.vp ?? 0);
-    }
-  }
-  if (vp !== 0) {
-    addVp(p, vp);
   }
 }
 

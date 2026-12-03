@@ -13,7 +13,7 @@
 import { IllegalActionError } from '../errors.js';
 import type { Action, BuildingType, GameState, PlayerIndex, PlayerState } from '../types.js';
 import type { HexKey } from '../hex.js';
-import { hexesWithin } from '../map.js';
+import { hexesWithinTwo, mapKeys } from '../map.js';
 import { BUILDING_COST, UPGRADE_CHAIN, UPGRADE_CHAIN_BESCODS } from '../data/prices.js';
 import { FEDERATION_TOKENS } from '../data/federations.js';
 import { addVp, applyGain, player, spendResources } from '../state.js';
@@ -39,7 +39,7 @@ export function upgradeChainOf(p: PlayerState): Record<BuildingType, readonly Bu
 
 /** mine→ts 邻近折扣：2 格内有对手建筑（不含 gf/sp；含 Lantids 附加矿与 Lost Planet）。 */
 function opponentStructureNearby(state: GameState, idx: PlayerIndex, hexKey: HexKey): boolean {
-  for (const h of hexesWithin(state.map, hexKey, 2)) {
+  for (const h of hexesWithinTwo(state.map, hexKey)) {
     const hex = state.map[h]!;
     const b = hex.building;
     if (b !== undefined && b.player !== idx && b.type !== 'gf' && b.type !== 'sp') {
@@ -143,7 +143,7 @@ function upgradeActionWithChoice(
 /** 枚举 upgrade 行动。 */
 export function enumerateUpgrade(state: GameState, idx: PlayerIndex): Action[] {
   const out: Action[] = [];
-  for (const key of Object.keys(state.map) as HexKey[]) {
+  for (const key of mapKeys(state.map)) {
     const targets = legalUpgradeTargets(state, idx, key);
     for (const to of targets) {
       // 仅升 lab/学院拿科技板（ts/pi 不拿）；供应无板可拿时允许不拿。
@@ -151,7 +151,7 @@ export function enumerateUpgrade(state: GameState, idx: PlayerIndex): Action[] {
         out.push({ type: 'upgrade', hex: key, to });
         continue;
       }
-      const choices = enumerateTechTileChoices(state, idx, { fromShips: state.config.lostFleet });
+      const choices = enumerateTechTileChoices(state, idx, { fromShips: state.config.lostFleet, to });
       if (choices.length === 0) {
         out.push({ type: 'upgrade', hex: key, to });
       } else {
@@ -226,7 +226,7 @@ export function applyUpgrade(
     settlePendingAfter(state, idx, offers, { gainTechTileFromShips: true });
     return;
   }
-  settlePendingAfter(state, idx, offers, { freeMine: techResult?.freeMine ?? null });
+  settlePendingAfter(state, idx, offers, techResult ?? undefined);
 }
 
 /** 升级拿板：把 upgrade 行动字段折回 TechTileChoice 并应用。 */
@@ -240,7 +240,7 @@ function applyUpgradeTechTile(
     if (enumerateTechTileChoices(state, idx, { fromShips: state.config.lostFleet }).length > 0) {
       throw new IllegalActionError('tech-tile-required', '升级 lab/学院必须拿科技板');
     }
-    return { offers: [], freeMine: null };
+    return { offers: [], freeMine: null, charge: 0 };
   }
   const choice: TechTileChoice = { research: null };
   if (action.techTile !== undefined) {

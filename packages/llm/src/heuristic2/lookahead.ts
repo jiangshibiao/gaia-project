@@ -13,9 +13,12 @@
  */
 import {
   applyAction,
+  cloneState,
+  computeMineTarget,
   enumerateActions,
   federationPvOf,
   FREE_CONVERSIONS,
+  MAX_KNOWLEDGE,
   stableStringify,
   RESEARCH_TRACKS,
   SHIP_ACTIONS,
@@ -25,16 +28,17 @@ import {
   type PlayerIndex,
 } from '@gaia/engine';
 import type { Cfg, DeepPartial } from './cfg.js';
+import { closingValue, federationQuoteFor } from './endgame.js';
 import { evalCtx, type EvalCtx } from './context.js';
 import { evaluateState } from './position.js';
-import { ownComponents, rawFreeConversionValue, scoreAction } from './score.js';
-import { unlockedAdvancedTileValue } from './values.js';
+import { ownComponents, rangeQicCost, rawFreeConversionValue, scoreAction } from './score.js';
+import { totalIncome, unlockedAdvancedTileValue } from './values.js';
 import { upgradeContinuations } from './upgrade-chain.js';
 import { qicTechBridgeValue } from './qic-tech-bridge.js';
 import { bestMineFollowUp } from './mine-chain.js';
 import { bestShipDevelopmentFollowUp } from './ship-chain.js';
 import { bestUpgradeOrderFollowUp } from './upgrade-pair.js';
-import { bestResourceFederationFollowUp, bestResourceMineFollowUp, bestResourceResearchFollowUp, bestResourceUpgradeFollowUp } from './resource-chain.js';
+import { bestClosingResourceBuildFollowUp, bestResourceFederationFollowUp, bestResourceMineFollowUp, bestResourceResearchFollowUp, bestResourceUpgradeFollowUp, bestShipGainTechFollowUp } from './resource-chain.js';
 
 export interface ScoredAction {
   action: Action;
@@ -53,7 +57,7 @@ function expansionTempoValue(ctx: EvalCtx, before: number, next: GameState): num
 }
 
 /** 默认关闭的评分/仿真异常诊断；正常决策仍使用静态分兜底。 */
-function reportEvalError(scope: string, seat: PlayerIndex, action: Action, error: unknown): void {
+export function reportEvalError(scope: string, seat: PlayerIndex, action: Action, error: unknown): void {
   if (process.env.GAIA_DEBUG_EVAL_ERRORS !== '1') return;
   console.error(
     `[eval-${scope}-error]`,
@@ -87,7 +91,7 @@ export function scoredActions(ctx: EvalCtx, legal: Action[], includeIntChain = t
 }
 
 /** 行动域（剪枝粒度）。 */
-function domainOf(action: Action): keyof Cfg['lookahead']['topK'] {
+export function domainOf(action: Action): keyof Cfg['lookahead']['topK'] {
   switch (action.type) {
     case 'build-mine':
     case 'free-mine':
@@ -190,7 +194,7 @@ function stillMyTurn(state: GameState, seat: PlayerIndex): boolean {
 }
 
 function incomeOrderMainValue(state: GameState, seat: Parameters<typeof federationPvOf>[1], overrides: DeepPartial<Cfg> | undefined): number {
-  const virtual = structuredClone(state);
+  const virtual = cloneState(state);
   virtual.pending = null;
   virtual.turnHold = null;
   virtual.currentPlayerIdx = seat;
@@ -220,7 +224,7 @@ function bestSetupPairValue(
   seat: PlayerIndex,
   overrides: DeepPartial<Cfg> | undefined,
 ): number | null {
-  const virtual = structuredClone(state);
+  const virtual = cloneState(state);
   virtual.setupQueue = [seat];
   virtual.setupStage = 'mines-2';
   const legal = enumerateActions(virtual, seat).filter((a) => a.type === 'place-initial-mine');
@@ -380,7 +384,7 @@ function bestResourceBridge(
                 value += la.alpha * Math.max(0, follow.score);
                 terminal = follow.state;
               }
-            } else {
+            } else if (la.alpha !== 0) {
               const follow = bestFollowUpScore(next, ctx.seat, overrides);
               if (follow !== null && follow > 0) value += la.alpha * follow;
             }
@@ -467,7 +471,7 @@ export function intTechChainValue(ctx: EvalCtx, action: Action): number {
   if (progress <= 0) return 0;
   const cached = INT_TECH_CHAIN_CACHE.get(ctx);
   if (cached !== undefined) return cached * progress;
-  const projected = structuredClone(ctx.state);
+  const projected = cloneState(ctx.state);
   projected.pending = null;
   projected.turnHold = null;
   projected.currentPlayerIdx = ctx.seat;
@@ -489,6 +493,112 @@ export function intTechChainValue(ctx: EvalCtx, action: Action): number {
 }
 
 /**
+ * 伊维茨可从新空间站起航。以同一个矿点比较直接建矿和先放站的总 QIC，
+ * 星球居住费在两条路径中相同。若原定 Pass，仅使用不花 QIC 的站位。
+ */
+export function ivitsStationBeforeMineOrPass(
+  ctx: EvalCtx, legal: Action[], selected: Action, overrides?: DeepPartial<Cfg>,
+): LookaheadResult | null {
+  if (!ctx.state.config.lostFleet || ctx.me.faction !== 'ivits' || ctx.state.phase !== 'action' ||
+      ctx.state.pending !== null || ctx.state.turnHold !== null ||
+      (selected.type !== 'build-mine' && selected.type !== 'pass')) return null;
+  const stations = legal.filter((action): action is Extract<Action, { type: 'special-action' }> =>
+    action.type === 'special-action' && action.action === 'ivits-sp');
+  if (stations.length === 0) return null;
+  if (selected.type === 'pass') {
+    const free = stations.filter(action =>
+      action.payload?.hex !== undefined && rangeQicCost(ctx, action.payload.hex) === 0);
+    return free.length ? chooseWithLookahead(ctx, scoredActions(ctx, free), overrides) : null;
+  }
+  const direct = computeMineTarget(ctx.state, ctx.seat, selected.hex);
+  if (!direct || direct.qic === 0) return null;
+  let bestSaving = 0;
+  const candidates: Action[] = [];
+  for (const action of stations) {
+    const hex = action.payload?.hex;
+    if (hex === undefined) continue;
+    // 只需从新站报价。比直接建矿更贵的路径不会产生净节省。
+    const via = computeMineTarget(ctx.state, ctx.seat, selected.hex, undefined, [hex]);
+    if (!via) continue;
+    const saving = direct.qic - via.qic - rangeQicCost(ctx, hex);
+    if (saving <= 0 || saving < bestSaving) continue;
+    if (saving > bestSaving) {
+      bestSaving = saving;
+      candidates.length = 0;
+    }
+    candidates.push(action);
+  }
+  return candidates.length ? chooseWithLookahead(ctx, scoredActions(ctx, candidates), overrides) : null;
+}
+
+/** 提前花知识升轨；按当前要选的推进片估算下次收入。 */
+export function researchBeforeOverflow(
+  ctx: EvalCtx, legal: Action[], selected: Action, overrides?: DeepPartial<Cfg>,
+): LookaheadResult | null {
+  if (!ctx.state.config.lostFleet || selected.type !== 'pass' || selected.booster === null || ctx.state.round >= 6 ||
+      ctx.state.phase !== 'action' || ctx.state.pending !== null || ctx.state.turnHold !== null ||
+      ctx.me.resources.knowledge < 4) return null;
+  const knowledge = totalIncome(ctx.state, { ...ctx.me, booster: selected.booster }).knowledge ?? 0;
+  if (ctx.me.resources.knowledge + knowledge <= MAX_KNOWLEDGE) return null;
+  const options = legal.filter(action => action.type === 'research');
+  return options.length ? chooseWithLookahead(ctx, scoredActions(ctx, options), overrides) : null;
+}
+
+/** 原定 Pass 时，只使用能立刻增加库存或移动魔力的个人资源行动。 */
+export function collectBeforePass(
+  ctx: EvalCtx, legal: Action[], selected: Action, overrides?: DeepPartial<Cfg>,
+): LookaheadResult | null {
+  if (selected.type !== 'pass' || !ctx.state.config.lostFleet || ctx.state.phase !== 'action' ||
+      ctx.state.pending !== null || ctx.state.turnHold !== null) return null;
+  const options = legal.filter(action => {
+    if (action.type !== 'special-action') return false;
+    switch (action.action) {
+      case 'ac2':
+      case 'advtech3':
+      case 'advtech11':
+      case 'advtech13':
+      case 'tech9': {
+        const after = applyAction(ctx.state, action, { assumeLegal: true }).players[ctx.seat]!;
+        const { resources, power } = ctx.me;
+        return after.resources.credits > resources.credits || after.resources.ore > resources.ore ||
+          after.resources.knowledge > resources.knowledge || after.resources.qic > resources.qic ||
+          after.power.bowl1 !== power.bowl1 || after.power.bowl2 !== power.bowl2 ||
+          after.power.brainstone !== power.brainstone;
+      }
+      default:
+        return false;
+    }
+  });
+  return options.length ? chooseWithLookahead(ctx, scoredActions(ctx, options), overrides) : null;
+}
+
+/** 本来要组联邦时，检查先建矿或升级能否用更少卫星取得同一枚标记。 */
+export function buildBeforeFederation(ctx: EvalCtx, legal: Action[], selected: Action): LookaheadResult | null {
+  if (!ctx.state.config.lostFleet || ctx.state.round > 4 || selected.type !== 'form-federation' ||
+      selected.satellites.length === 0) return null;
+  const builds = legal.filter(action => action.type === 'build-mine' || action.type === 'upgrade');
+  const quote = federationQuoteFor(ctx.state);
+  const cheaper: ScoredAction[] = [];
+  for (const candidate of pruneCandidates(ctx, scoredActions(ctx, builds))) {
+    try {
+      const next = applyAction(ctx.state, candidate.action, { assumeLegal: true });
+      const option = quote(next, ctx.seat);
+      if (option !== null && option.satellites < selected.satellites.length && option.tokens.includes(selected.token)) {
+        cheaper.push(candidate);
+      }
+    } catch (error) {
+      reportEvalError('build-before-federation', ctx.seat, candidate.action, error);
+    }
+  }
+  return cheaper.length === 0 ? null : chooseWithLookahead(ctx, cheaper, ctx.cfg);
+}
+
+export function lookaheadActionWeight(ctx: EvalCtx, action: Action): number {
+  return action.type === 'upgrade' && action.techTile !== undefined && action.advTechTile === undefined && action.research !== null
+    ? ctx.cfg.lookahead.techResearchActionWeight : ctx.cfg.lookahead.actionWeight;
+}
+
+/**
  * 前瞻主循环：对剪枝后的候选逐一仿真求值，取 value 最大者。
  * 全部候选仿真都失败时退回静态 Top-1（scored[0]，调用方保证非空）。
  */
@@ -500,14 +610,34 @@ export function chooseWithLookahead(
 ): LookaheadResult {
   const candidates = pruneCandidates(ctx, scored);
   const la = ctx.cfg.lookahead;
+  const closingWeight = ctx.cfg.leaf.endgameActionWeight;
+  if (ctx.state.round >= ctx.cfg.leaf.endgameFromRound && closingWeight !== null) {
+    let best: LookaheadResult | null = null;
+    for (const c of candidates) {
+      try {
+        const next = applyAction(ctx.state, c.action, { assumeLegal: true });
+        const tempo = c.action.type === 'pass' ? 0 : c.score;
+        let value = closingValue(
+          next, ctx.seat, ctx.state, ctx.cfg.leaf.endgameResearchBudget, ctx.cfg.leaf.endgamePrivateActions,
+          ctx.cfg.leaf.endgameFutureMult, ctx.cfg.leaf.endgameOreSatelliteMult,
+        ) + closingWeight * tempo;
+        if (la.closingResourceChainMult > 0 && (c.action.type === 'power-action' || c.action.type === 'ship-action')) {
+          const follow = bestClosingResourceBuildFollowUp(ctx, c.action, next, overrides);
+          if (follow !== null && follow.value > value) value = follow.value;
+        }
+        if (best === null || value > best.value) {
+          best = { action: c.action, value, staticScore: c.score, simulated: true };
+        }
+      } catch (error) {
+        reportEvalError('cash-out', ctx.seat, c.action, error);
+      }
+    }
+    if (best !== null) return best;
+  }
   const rootPv = la.actionPvTempo === 0 ? 0 : totalBuildingPv(ctx.state, ctx.seat);
   let best: LookaheadResult | null = null;
   for (const c of candidates) {
-    const actionWeight = c.action.type === 'upgrade' && c.action.techTile !== undefined &&
-      c.action.advTechTile === undefined && c.action.research !== null
-      ? la.techResearchActionWeight
-      : la.actionWeight;
-    let value = c.score * actionWeight;
+    let value = c.score * lookaheadActionWeight(ctx, c.action);
     let simulated = false;
     try {
       const s1 = applyAction(ctx.state, c.action, { assumeLegal: true });
@@ -544,12 +674,21 @@ export function chooseWithLookahead(
         if (plan !== undefined) value += plan(s1, c.action);
         chained = true;
       }
-      const resourceUpgrade = c.action.type === 'power-action'
+      const resourceUpgrade = c.action.type === 'power-action' || c.action.type === 'ship-action'
         ? bestResourceUpgradeFollowUp(ctx, c.action, s1, overrides)
         : null;
       if (resourceUpgrade !== null && resourceUpgrade.value > value) {
         value = resourceUpgrade.value;
         if (la.actionPvTempo !== 0) value += expansionTempoValue(ctx, rootPv, resourceUpgrade.state);
+        if (plan !== undefined) value += plan(s1, c.action);
+        chained = true;
+      }
+      const shipGainTech = c.action.type === 'ship-action' && !chained
+        ? bestShipGainTechFollowUp(ctx, c.action, s1, overrides)
+        : null;
+      if (shipGainTech !== null && shipGainTech.value > value) {
+        value = shipGainTech.value;
+        if (la.actionPvTempo !== 0) value += expansionTempoValue(ctx, rootPv, shipGainTech.state);
         if (plan !== undefined) value += plan(s1, c.action);
         chained = true;
       }
@@ -623,7 +762,7 @@ export function chooseWithLookahead(
             value += la.alpha * Math.max(0, follow.score);
             terminal = follow.state;
           }
-        } else {
+        } else if (la.alpha !== 0) {
           const follow = bestFollowUpScore(s1, ctx.seat, overrides);
           if (follow !== null && follow > 0) value += la.alpha * follow;
         }

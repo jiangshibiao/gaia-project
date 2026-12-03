@@ -132,8 +132,7 @@ rm ~/Library/LaunchAgents/com.gaia.bga-pull.plist
 
 - 蒸馏 `data/bga/tables.jsonl`：`{"id","d","pc","p":[[名字,分数,ELO]…],"lf"?,"ne"?}`。
 - `bga-analyze.ts`：日志统计（联邦/建造/研究/上船分布，校准 AI 估价）。
-  **行动编号按规则书口径**：notifyAction 的 actionId 11=探索飞船、12=检视神器
-  （1-10 为研究板行动格，13+ 为科技/特殊行动）；事件里没有独立 shuttle 类型。
-- BGA 日志是 UI 级事件流（盖亚插件自定义 type + args），与本项目引擎的 Action 空间
-  **不同构**——做统计级分析（终分/联邦数/开局偏好/ELO 分布），不做逐行动对拍。
-  转化到引擎可重放的行动序列需要写 args→Action 的映射层（工作量中等，暂不做）。
+  汇总中的每局探索次数只使用已确认开启 LF 的桌。LF 探索次数按 `notifyGeneric` 的 `to explore [SHIP${shipType}]` 与目标船号统计。15–18 分别对应 Eclipse、T F Mars、Rebellion 和 Twilight。检视圣器使用带 `artifactTokenId` 的 `notifyDiscard`。日志的 `notifyAction` 编号 11、12 对应公共魔力地改行动。
+- `human-state.ts` 还原快照中的地图与单个玩家面板，`component-ids.ts` 提供组件编号映射。轮首反事实从完整局面开始，把同一玩家的支付、主行动及目标与合法候选匹配，保留能唯一确定的序列。完整 BGA 对局回放仍需处理其余 UI 通知。
+- 最近一张全图之后若有安巴斯的 `notifyRace6Swap`，使用 `applyBgaAmbasSwap` 按 `playerId` 和两组坐标更新建筑。联邦归属留在原格，同格的兰提达附加矿保留。两端的所有者或建筑无法核对时，该通知返回 `false`，可据此剔除无法还原的局面。
+- 研究板公共格用 `bgaPowerActionId` 解码。`notifyAction.actionId` 的 2、3、4 号分别对应引擎 `power3`（2 矿）、`power4`（7 钱）、`power5`（2 知识）。每轮的 `board.usedActions[原编号]` 记录占用者。比较支付选择时，可用行动前玩家面板和同人同编号的 `notifyGainResource` 核对实际入库量，覆盖库存封顶的情形。

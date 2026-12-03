@@ -1,7 +1,7 @@
 /**
  * 状态查询/修改小助手。
  * 所有修改函数直接原地修改传入的 state/player——克隆在 apply.ts 做
- * （applyAction 先 structuredClone 再改），本模块不管不可变性。
+ * （applyAction 先 cloneState 再改），本模块不管不可变性。
  */
 import { IllegalActionError } from './errors.js';
 import type { GameState, PlayerIndex, PlayerState, PowerAreaAmounts, Resources } from './types.js';
@@ -74,6 +74,16 @@ export function totalPowerTokens(p: PlayerState): number {
   return pw.bowl1 + pw.bowl2 + pw.bowl3 + pw.gaia + (pw.brainstone !== 'none' ? 1 : 0);
 }
 
+function canMoveBrainstone(p: PlayerState, rules: GameState['config']['powerTokenRules']): boolean {
+  return p.power.brainstone !== 'none' && (rules === 'legacy' || p.power.brainstone !== 'gaia');
+}
+
+/** 可参与实体支付的标记数。新局仅计入循环中的脑石。 */
+export function powerTokensInCycle(p: PlayerState, rules: GameState['config']['powerTokenRules'] = 'standard'): number {
+  const pw = p.power;
+  return pw.bowl1 + pw.bowl2 + pw.bowl3 + Number(canMoveBrainstone(p, rules));
+}
+
 /**
  * 可花费 power（III 区 token + taklons brainstone 在 III 区时当 3）。
  * nevlas PI：III 区 token 每个当 2 power 花（付奇数费用找零损失）。
@@ -144,10 +154,10 @@ export function spendPower(p: PlayerState, amount: number): void {
 
 /**
  * 弃置 power token（建卫星用，每颗卫星弃 1 个 token，任意区）。
- * 规范化顺序：I→II→III，brainstone 最后（移回 I 区，不算弃置、不当 3）。
+ * 规范化顺序：I→II→III，脑石最后，弃置时作为一枚标记移回供应堆。
  * ivits 建卫星改付 1q，不走此函数。
  */
-export function discardPowerTokens(p: PlayerState, n: number): void {
+export function discardPowerTokens(p: PlayerState, n: number, rules: GameState['config']['powerTokenRules']): void {
   const pw = p.power;
   let rest = n;
   for (const bowl of ['bowl1', 'bowl2', 'bowl3'] as const) {
@@ -156,8 +166,9 @@ export function discardPowerTokens(p: PlayerState, n: number): void {
     rest -= m;
     p.powerStats.discarded += m;
   }
-  if (rest > 0 && pw.brainstone !== 'none') {
-    pw.brainstone = 'bowl1';
+  if (rest > 0 && canMoveBrainstone(p, rules)) {
+    pw.brainstone = rules === 'legacy' ? 'bowl1' : 'none';
+    if (rules !== 'legacy') p.powerStats.discarded += 1;
     rest -= 1;
   }
   if (rest > 0) {
@@ -167,21 +178,21 @@ export function discardPowerTokens(p: PlayerState, n: number): void {
 
 /**
  * 把 amount 点 power 从任意区（I/II/III 混合）移入 Gaia 区（启动盖亚计划）。
- * 规范化顺序：III→II→I 普通 token 优先，taklons brainstone 当 3 最后使用
- * （溢出作废）。不足抛错。
+ * 新局从 I、II、III 区依次移入普通标记，最后可移动循环中的一枚脑石。
  */
-export function movePowerToGaia(p: PlayerState, amount: number): void {
+export function movePowerToGaia(p: PlayerState, amount: number, rules: GameState['config']['powerTokenRules']): void {
   const pw = p.power;
   let rest = amount;
-  for (const bowl of ['bowl3', 'bowl2', 'bowl1'] as const) {
+  const order = rules === 'legacy' ? (['bowl3', 'bowl2', 'bowl1'] as const) : (['bowl1', 'bowl2', 'bowl3'] as const);
+  for (const bowl of order) {
     const m = Math.min(rest, pw[bowl]);
     pw[bowl] -= m;
     pw.gaia += m;
     rest -= m;
   }
-  if (rest > 0 && pw.brainstone !== 'none') {
+  if (rest > 0 && canMoveBrainstone(p, rules)) {
     pw.brainstone = 'gaia';
-    rest = Math.max(rest - 3, 0);
+    rest -= rules === 'legacy' ? 3 : 1;
   }
   if (rest > 0) {
     throw new IllegalActionError('insufficient-power', `可移入 Gaia 区的 power 不足: 需 ${amount}`);

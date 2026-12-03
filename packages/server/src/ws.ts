@@ -33,7 +33,7 @@ import { extname, resolve, sep } from 'node:path';
 import { WebSocket, WebSocketServer, type RawData } from 'ws';
 import { PROTOCOL_VERSION, actorOf, filterStateFor } from '@gaia/protocol';
 import type { ClientMessage, GameRecord, ServerMessage } from '@gaia/protocol';
-import { applyAction, enumerateActions, newGame } from '@gaia/engine';
+import { applyAction, enumerateActions, newGame, recordedGameConfig } from '@gaia/engine';
 import type { Action, FactionId, GameConfig, PlayerIndex } from '@gaia/engine';
 import { DEFAULT_SPEC, agentFactoryFromSpec, listAgentPlugins, pickFactionByStrength, pickFactionForBoard } from '@gaia/llm';
 import type { DecidingAgent, Difficulty } from '@gaia/llm';
@@ -769,7 +769,7 @@ export async function createGameServer(options: GameServerOptions): Promise<Game
     }
     // 重放校验（不落地）
     try {
-      let s = newGame(rec.config);
+      let s = newGame(recordedGameConfig(rec.config));
       for (const action of rec.actions) {
         s = applyAction(s, action);
       }
@@ -801,7 +801,7 @@ export async function createGameServer(options: GameServerOptions): Promise<Game
     );
     room.started = true;
     const seats: SessionSeat[] = room.seats.map((s) => ({ seat: s!.seat, nickname: s!.nickname, token: s!.token, isAI: s!.isAI }));
-    const session = new GameSession(db, undefined, rec.config, seats, room.code, { roomConfig: room.config });
+    const session = new GameSession(db, undefined, recordedGameConfig(rec.config), seats, room.code, { roomConfig: room.config });
     const entry = buildEntry(session, room);
     // 逐条落库重放（合法性由 submitAction 逐条裁决；终局已在上面拦截）
     for (const action of rec.actions) {
@@ -841,7 +841,7 @@ export async function createGameServer(options: GameServerOptions): Promise<Game
     let finalState;
     let importLog: { seq: number; player: PlayerIndex; action: Action }[];
     try {
-      let s = newGame(rec.config);
+      let s = newGame(recordedGameConfig(rec.config));
       importLog = [];
       for (const action of rec.actions) {
         const a = actorOf(s);

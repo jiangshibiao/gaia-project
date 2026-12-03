@@ -2,9 +2,9 @@
  * 被动充能：邀约生成（建筑 power value、2 格范围、顺时针）与 charge/decline-charge 响应。
  */
 import { IllegalActionError } from '../errors.js';
-import type { ChargeOffer, GameState, HexState, PlayerIndex } from '../types.js';
+import type { Action, ChargeOffer, ChargeOrder, GameState, HexState, PlayerIndex, PlayerState, PowerState } from '../types.js';
 import type { HexKey } from '../hex.js';
-import { hexesWithin } from '../map.js';
+import { hexesWithinTwo } from '../map.js';
 import { BUILDING_POWER_VALUE } from '../data/prices.js';
 import { chargePower, gainPowerTokens, player } from '../state.js';
 
@@ -61,7 +61,7 @@ export function makeChargeOffers(
   hexKey: HexKey,
 ): ChargeOffer[] {
   const offers: ChargeOffer[] = [];
-  const near = hexesWithin(state.map, hexKey, 2);
+  const near = hexesWithinTwo(state.map, hexKey);
   for (const j of playersClockwiseFrom(state, actor)) {
     const pj = state.players[j]!;
     if (state.passedPlayers.includes(j) && state.round >= 6) {
@@ -92,15 +92,117 @@ export function makeChargeOffers(
   return offers;
 }
 
+type ChargeRules = GameState['config']['taklonsChargeRules'];
+
+/** 每次先耗尽当前区。脑石与普通豆同区时，玩家可以决定优先移动哪一个。 */
+function chargeWithBrainstone(power: PowerState, offered: number, brainstoneFirst: boolean): number {
+  let remaining = offered;
+  for (const [from, to] of [['bowl1', 'bowl2'], ['bowl2', 'bowl3']] as const) {
+    if (remaining > 0 && power.brainstone === from && (brainstoneFirst || power[from] < remaining)) {
+      power.brainstone = to;
+      remaining--;
+    }
+    const ordinary = Math.min(remaining, power[from]);
+    power[from] -= ordinary;
+    power[to] += ordinary;
+    remaining -= ordinary;
+  }
+  return offered - remaining;
+}
+
+function acceptPassiveCharge(p: PlayerState, offered: number, order: ChargeOrder, rules: ChargeRules) {
+  const affordable = Math.max(0, Math.min(offered, p.vp + 1));
+  if (affordable === 0 && rules === 'legacy') return { amount: 0, vpCost: 0 };
+  const hasInstitute = p.faction === 'taklons' && p.buildings.pi === 0;
+  const tokenAfterCharge = rules !== 'legacy' && order.tokenAfterCharge === true;
+  if (hasInstitute && !tokenAfterCharge) gainPowerTokens(p, 1);
+  const amount = p.faction === 'taklons' && rules !== 'legacy'
+    ? chargeWithBrainstone(p.power, affordable, order.brainstoneFirst === true)
+    : chargePower(p, affordable);
+  if (hasInstitute && tokenAfterCharge) gainPowerTokens(p, 1);
+  const vpCost = Math.max(0, amount - 1);
+  p.vp -= vpCost;
+  return { amount, vpCost };
+}
+
+/** 接受邀约后的只读预览。充能会改动的字段单独复制，其余字段与原玩家共享。 */
+export function previewPassiveCharge(p: PlayerState, offered: number, order: ChargeOrder = {}, rules: ChargeRules = 'standard') {
+  const player = { ...p, power: { ...p.power }, powerStats: { ...p.powerStats } };
+  const quote = acceptPassiveCharge(player, offered, order, rules);
+  return { ...quote, player };
+}
+
+export function enumerateChargeResponses(state: GameState, offer: ChargeOffer): Action[] {
+  const p = state.players[offer.player]!;
+  if (p.faction !== 'taklons' || (state.config.taklonsChargeRules ?? 'legacy') === 'legacy') {
+    return [{ type: 'charge' }, { type: 'decline-charge' }];
+  }
+  const out: Action[] = [];
+  const seen = new Set<string>();
+  const orders: ChargeOrder[] = [{}, { brainstoneFirst: true }];
+  if (p.buildings.pi === 0) orders.push({ tokenAfterCharge: true }, { tokenAfterCharge: true, brainstoneFirst: true });
+  for (const order of orders) {
+    const { player, vpCost } = previewPassiveCharge(p, offer.amount, order);
+    const { bowl1, bowl2, bowl3, brainstone } = player.power;
+    const key = [bowl1, bowl2, bowl3, brainstone, vpCost].join('/');
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push({ type: 'charge', ...order });
+    }
+  }
+  out.push({ type: 'decline-charge' });
+  return out;
+}
+
+export function passiveChargeQuote(p: PlayerState, offered: number, order: ChargeOrder = {}, rules: ChargeRules = 'standard'): { amount: number; vpCost: number } {
+  const { amount, vpCost } = previewPassiveCharge(p, offered, order, rules);
+  return { amount, vpCost };
+}
+
+/** 预览主行动奖励的充能，沿用该局版本；研究所额外豆和 VP 收费只适用于被动邀约。 */
+export function previewActionCharge(p: PlayerState, amount: number, rules: ChargeRules, brainstoneFirst = true) {
+  const power = { ...p.power };
+  if (amount <= 0) return { power, charged: 0 };
+  const charged = p.faction === 'taklons' && rules === 'active-choice'
+    ? chargeWithBrainstone(power, amount, brainstoneFirst)
+    : chargePower({ ...p, power }, amount);
+  return { power, charged };
+}
+
+/** 费用和其他奖励结算后，先分配自己的脑石，再处理后续待决。 */
+export function grantActionCharge(state: GameState, idx: PlayerIndex, amount: number): void {
+  if (amount <= 0) return;
+  const p = state.players[idx]!;
+  if (p.faction !== 'taklons' || state.config.taklonsChargeRules !== 'active-choice') {
+    chargePower(p, amount);
+    return;
+  }
+  const rules = state.config.taklonsChargeRules;
+  const alternative = previewActionCharge(p, amount, rules, false).power;
+  p.power = previewActionCharge(p, amount, rules).power;
+  if (p.power.brainstone !== alternative.brainstone) {
+    state.pending = { kind: 'brainstone-charge', player: idx, alternative, then: state.pending };
+  }
+}
+
+export function applyBrainstoneCharge(state: GameState, destination: PowerState['brainstone']): void {
+  const pending = state.pending;
+  if (pending?.kind !== 'brainstone-charge') throw new IllegalActionError('no-pending-charge', '当前没有脑石分配待决');
+  const p = state.players[pending.player]!;
+  if (destination === pending.alternative.brainstone) p.power = pending.alternative;
+  else if (destination !== p.power.brainstone) throw new IllegalActionError('illegal-action', '脑石不能充到这个区');
+  state.pending = pending.then;
+}
+
 /**
  * charge / decline-charge 响应（原地修改）。
  * charge：接受 queue[0] 邀约，VP 代价 = 实际充入量−1（封顶取小：邀约量、VP 可付量、
- * 实际可充 token 数——可充不足时按实际数量计，不白亏 VP；taklons PI 先 +1 token 计入），
- * chargePower 实际充入，弹队列；空则 pending=null。
+ * 魔豆实际可移动的步数）；塔克隆研究所在玩家选择的时点加一颗豆。
+ * 结算后弹队列；空则 pending=null。
  * amount（harness 对拍覆盖）：部分接受量，缺省=邀约全量；vp 代价 = amount-1。
  * 回合推进由 apply 层在 pending 清空后统一处理。
  */
-export function applyChargeResponse(state: GameState, accept: boolean, amount?: number): void {
+export function applyChargeResponse(state: GameState, action: Extract<Action, { type: 'charge' | 'decline-charge' }>): void {
   const pending = state.pending;
   if (pending === null || pending.kind !== 'charge') {
     throw new IllegalActionError('no-pending-charge', '当前没有待决的充能邀约');
@@ -109,24 +211,8 @@ export function applyChargeResponse(state: GameState, accept: boolean, amount?: 
   if (offer === undefined) {
     throw new IllegalActionError('no-pending-charge', '充能邀约队列为空');
   }
-  if (accept) {
-    const p = player(state, offer.player);
-    // 接受量取小：邀约量、VP 可付量（VP 不能为负）。实际充入由 chargePower 按可充
-    // token 数自封顶；**VP 代价 = 实际充入量−1**——可充 < 邀约量时按实际充入计费，
-    // 不按邀约全量扣（白亏 VP）。token 移动量不受计费口径影响，重放兼容。
-    const taklonsPi = p.faction === 'taklons' && p.buildings.pi === 0;
-    const effective = Math.min(amount ?? offer.amount, p.vp + 1);
-    // taklons PI：被动充能时 +1 power token。规则允许自选先充能或先拿 token，
-    // 固定为"先拿 token 再充能"（token 入 I 区后可能随即被充走，与先拿一致的最常见选择）。
-    if (effective > 0 && taklonsPi) {
-      gainPowerTokens(p, 1);
-    }
-    if (effective > 0) {
-      const charged = chargePower(p, effective);
-      if (charged > 0) {
-        p.vp -= charged - 1;
-      }
-    }
+  if (action.type === 'charge') {
+    acceptPassiveCharge(player(state, offer.player), action.amount ?? offer.amount, action, state.config.taklonsChargeRules ?? 'legacy');
   }
   pending.queue.shift();
   if (pending.queue.length === 0) {
