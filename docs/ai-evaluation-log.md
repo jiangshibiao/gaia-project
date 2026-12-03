@@ -6882,3 +6882,16 @@ R1–R4 已登船主决策点（936 个座位回合），并与 78 桌真人日�
    - **Taklons / Nevlas 边界提醒**：`brainstoneExactCost`（6440 行）、`tech9` 反事实、Nevlas `pw-k` 限制（6242 行）均已封板；后续若攻这两族，需从**人类实盘中的脑石/魔力转化节奏**出发，寻找现有规则/估价之外的机制性缺口。
 
 跑批目录：`goal-r5t3m1-230101`、`goal-ues1-230101`。
+
+### 终局计数单次扫图与扇区位掩码提速（零决策差异，单局提速 15%）
+
+1. **CPU profile 定位**（`230103` 单局 25.7s）：`finalCount` 及其子函数（`colonizedHexes` 数组分配、`colonizedSpaceSectors`/`colonizedDeepSpaceSectors` 每次 `new Set<string>()`、`piAcademyDistance`、`isColonizedBy`）合计占 **~14–18% CPU**——每次 `cashOutVp` / `finalExpectation` / `finalRankExpectation` 都为 2 块终局板 × 4 个玩家重复扫 8 遍图。
+2. **优化（零策略变化）**：
+   - 新增 `finalCounts(state, conditions)`：**单次扫图**同时算出全部 4 个玩家在所有终局条件下的计数（正确处理兰提达附加矿与建筑原主双方计数、Lost Planet、PI–最远学院距离、圣器小行星）；
+   - 扇区计数改用每图缓存的 32 位掩码 + `popcount32`（只缓存 setup 恒定的扇区→位号映射，**绝不缓存可变建筑/殖民状态**，规避单测原地改 `state.map` 的陈旧缓存陷阱）；
+   - `cashOutVp`、`finalScoring`、`position.ts finalExpectation`、`round-rollout.ts finalRankExpectation` 全部接入。
+3. **验证**：
+   - `turn.test.ts` 新增全终局条件逐座逐值等价 + 兰提达附加矿/Lost/PI 距离手术构造 + 原地修改隔离回归；
+   - 全仓 typecheck、**1,059 项测试**与 `git diff --check` 通过；
+   - 单局 `230103` 耗时 **25,719ms → 21,861ms（−15.0%）**，终分 `[[114,142,130,113]]` 完全一致；
+   - 独立池前 8 种子（`230101–230108`）与 `goal-r6t6-230101` 终分及全部画像**逐指标零差异**。

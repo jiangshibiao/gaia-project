@@ -164,3 +164,35 @@ describe('cloneState 与 parseHexKey', () => {
     expect(parseHexKey('600,-700')).toEqual({ q: 600, r: -700 });
   });
 });
+
+describe('stableStringify 单次递归序列化逐字节等价', () => {
+  function legacyStableStringify(value: unknown): string | undefined {
+    const sortValue = (v: any): any => {
+      if (Array.isArray(v)) return v.map(sortValue);
+      if (v !== null && typeof v === 'object') {
+        if (typeof v.toJSON === 'function') return sortValue(v.toJSON());
+        const out: Record<string, unknown> = {};
+        for (const k of Object.keys(v).sort()) out[k] = sortValue(v[k]);
+        return out;
+      }
+      return v;
+    };
+    return JSON.stringify(sortValue(value));
+  }
+
+  it('对象键排序、显式 undefined、数组空位/undefined、NaN/Infinity、-0、toJSON、unicode 与根 undefined 全部与 JSON.stringify(sortValue) 一致', () => {
+    const sparse = [1, , undefined, NaN, Infinity, -0, 'a"b\n中😀', null, true];
+    const cases: unknown[] = [
+      { z: 1, a: { d: undefined, b: [3, { y: 2, x: 1 }] }, u: undefined, n: NaN, inf: -Infinity, negZero: -0 },
+      sparse,
+      { toJSON: () => ({ z: 9, a: [undefined, { c: 1, b: undefined }] }) },
+      { arr: [{ k: 'v', u: undefined }, { toJSON: () => [3, 2, 1] }], empty: {}, emptyArr: [] },
+      'unicode "引号" \\ 换行\n\t😀',
+      0, -0, NaN, Infinity, true, false, null,
+    ];
+    for (const c of cases) {
+      expect(stableStringify(c)).toBe(legacyStableStringify(c));
+    }
+    expect(stableStringify(undefined)).toBe(legacyStableStringify(undefined));
+  });
+});
