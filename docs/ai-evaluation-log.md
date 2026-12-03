@@ -7036,3 +7036,19 @@ R1–R4 已登船主决策点（936 个座位回合），并与 78 桌真人日�
    | Darkanians | 6 / 125.17 / 3.67 | 51 / 111.80 / 1.67 | −13.36 | −2.00 |
 
    - 下一轮优先审计尚无专属序列验证器且 VP/联邦双缺口大的 **Ambas（建筑互换）** 与 **Hadsch-Hallas（信用抵矿/买 QIC）**。
+
+### Ambas（建筑互换）与 Hadsch-Hallas 专项审计：PI 漏配死代码与三侧裁决口径断层（实验中性，已撤回）
+
+1. **机制与真人复盘对照**：
+   - **Ambas**：起始导航 L1、基础 +2 矿；PI 收入 `{chargePower:4, powerToken:2}`，能力为每轮一次主行动将 **PI（3 PV）与场上任意己方矿（1 PV）互换**且**不改变两格已有联邦归属**（`board-actions.ts:571–583`）。真人 25 席 **100% 在 R3–R5 建 PI**（R3: 3、R4: 15、R5: 7），R4–R6 人均互换 **2.48 次/局**；AI 80 桌中仅 **0.72 次/局**、定向 12 席 **PI 建成率仅 25%**。
+   - **真人病例（`918108077` R4）**：Ambas 在 `ore=0, qic=0, bowl2=0, bowl3=0`、已持 3 联邦时，把 PI 从 `(0,0)` 换到 6 格外的 `(-6,6)` 后 Pass——本轮付不起卫星费，先把 3 PV 空投到外围养簇，下轮领收入再成联。
+   - **Hadsch-Hallas**：PI 解锁 `4c→1q`（静态 0 分）、`3c→1o`（−0.5）、`4c→1k`（−1.5）；其中买矿/买知在 R1–R4 被负分免费兑换剪枝，但历史 `resourceBridge.factionPiOnly`（日志 335 行）与 `hadsch-cash-funding` 早 PI + 信用筹资（日志 4581 行）均已实测负收益并封板，不重开。
+2. **发现的真实代码缺陷（`position.ts`）**：
+   - `factionAbilityPotential`（332–348 行）专为 `ambas-swap` 写了每轮已用扣减逻辑（340–344 行），**但 `PI_VALUE_PER_ROUND`（231–235 行）漏配了 `ambas`**，导致 `perRound === undefined` 在 339 行提前 `return academy`——Ambas 分支成为**不可达死代码**，叶估值中 Ambas PI 能力持续价值恒为 0。
+3. **两项定向消融（12 席 `590101–590112` 固定 Ambas 种子，`goal-ambas-audit.ts`，均不采纳并已撤回）**：
+   - `federation.ambasSwapClusterMult=1`（`ambasSwapValue` 在当手无可付联邦时，补最大未入邦分量 `fedComponentValue` 边际簇价值，替代一律计 0）：联邦 **1.917 → 2.000（+0.083）**、全桌 VP +1.08，但 Ambas 本人 VP **125.083 → 124.917（−0.17）**——因 PI 建成率仅 25%，触发面太小。
+   - `leaf.ambasPiValuePerRound=4`（接通 `factionAbilityPotential` 的 Ambas 分支）：12 席**逐字节零差异**！
+   - **零差异根因（再次印证日志 6585 行「三侧同源」铁律）**：
+     1. R2–R3 大多数决策点 `tsLeft=4`（TS 建成即升 Lab/AC，版图无 TS 可升 PI，`piLegal=false`）；
+     2. 仅有的两次 PI 合法点（`590101 R3`、`590103 R2`），单步前瞻仅落后 Lab **3.4 / 5.6 分**，但 R1–R4 由 `roundHorizonValue`（`H`）裁决、R5–R6 由 `closingValue` 裁决，**这两处均不含 Ambas PI 能力分**，只改 `evaluateState` 无法传到最终决策。
+   - 所有实验开关已精确撤回，工作区恢复 `9c61947`。
