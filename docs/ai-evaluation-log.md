@@ -7443,3 +7443,19 @@ R1–R4 已登船主决策点（936 个座位回合），并与 78 桌真人日�
    - **真人早领 `art-fed`（R2.88 vs AI R4.61）**：真人在 R2–R3 已组首联邦，用 `art-fed` 重触发 `fedlf2/3/4`（免费科技片/免费矿）或 `fed2/3`（QIC/新豆）放大中盘节奏；引擎自日志 1158 行起已完整支持 `art-fed` 的真实 pending，AI 晚领源于首联邦本身偏晚。
    - **AI 过度偏好 `art-1k1o`（0.106 vs 真人 0.048）**：R1–R2 按全期 NPV 给收入圣器高分（≈25 VP），与 `tech8`/`eco` 同源；而 `art-track/deep/sci` 实得 VP 低于真人（10–12 VP），根源仍是版图扇区数与 ≥L3 轨数较少。
 4. **引擎性能顺带核查**：`federationTopologyKey` 与 `federationShapesCached` 已具备 `(state, seat)` WeakMap + 4096 拓扑键 LRU 双层缓存，且在查拓扑键前先命中同状态缓存，无重复全图序列化开销。生产代码零改动。
+
+### 官方参考实现 LF AI（`reference/gaia-project` AI-7）交叉验证与 R4–R5 分族 PI 收官估价盲区定位
+
+1. **外部基准水平（只读核查 `reference/gaia-project/docs/lost-fleet/AI_CURRENT.md`，未改动参考仓库）**：
+   - 官方 LF Bot（贪心 / 启发式 / 宏观回合 PUCT·Gumbel / `StrategyPlanMacroBot`）原始终分仅 **43–84 VP**，引入 R1–R2 开局计划 + R3–R6 科研延续层 + 经济预算层后最佳诊断线为 **110 VP**——**我们当前生产版（125.29 VP）已领先官方 LF Bot 约 15 VP 以上**。
+   - 关键差异：官方 `StrategyPlanMacroBot` 本质是 **1-ply** 宏观打分，无法表达「本轮耗掉信用收入升 Lab/学院、下轮靠收入/联邦/魔力格恢复」；我们的 **`roundRollout`（R1–R4 轮末 3 手推演）+ `endgameRollout`（R5/R6 整局精确终分推演）** 已部分兑现这一跨手视野。
+2. **双方独立证伪的相同清单（强互证，勿重开）**：
+   - 收入归一化/运营收入下限（官方 45–72 / 95 VP；我们 `creditGlutDiscount`/`incomeMult` 负收益）；
+   - 末期反囤积折价（官方 103 VP；我们 `outletStockDiscount` −2.84 VP）；
+   - 「保留最后一座 TS 不升 Lab」硬护栏（官方 102 VP；我们 `preserveLastMineUntilRound` −0.625 VP）；
+   - 低预算 MCTS/PUCT（官方 43–84 VP；我们 `mcts.ts`/`selfsearch` 关闭）；
+   - R3–R6 持续锁轨记忆（官方 `research-plan.ts`；我们日志 1372–1377、2028–2030 行封板）；
+   - 早联邦固定奖励（我们 `federation.earlyBonus`/`firstBonus`，日志 1820–1828 行封板）；Xenos 第三矿/PI 6 电/开局反事实（966–973、1218–1231、2464–2568 行封板）。
+3. **新定位的具体切口（下一轮验证）**：
+   - 对照官方缺口表与本项目分族审计发现：**`closingValue` / `endgameValue`（`endgame.ts:100–246`，驱动 R5 第 2 手起全部决策及 R6 内部推演）完全不含普通种族的 PI 专属能力价值**（仅处理 Ivits 卫星、Gleens/Baltaks AC2）。
+   - 典型如 **Ambas**：真人 25 席 **100% 建 PI，其中 22 席在 R4（15 席）与 R5（7 席）建成**（R4–R6 人均互换 2.48 次，将 3 PV 的 PI 空投外围养下一簇）；AI PI 建成率仅 25%、互换 0.72 次。日志 7058 行的 `ambasPiValuePerRound=4` 仅接入了 `position.ts` 与 `H`（R1–R4），**从未接入 R4 收官/R5 的 `closingValue` 与 `endgameValue`**，导致 AI 在真人最常建 PI 的窗口期内对「建 PI → 空投 3 PV 养簇」完全失明。
