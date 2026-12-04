@@ -28,7 +28,7 @@
  */
 import { IllegalActionError } from '../errors.js';
 import type { Action, FederationTokenId, FreeMineOptions, GameState, PlayerIndex, PowerAreaAmounts } from '../types.js';
-import type { HexKey } from '../hex.js';
+import { parseHexKey, type HexKey } from '../hex.js';
 import { mapKeys, mapNeighbors } from '../map.js';
 import { FEDERATION_TOKENS } from '../data/federations.js';
 import { FEDERATION_MIN_POWER, SATELLITES_PER_PLAYER } from '../data/prices.js';
@@ -329,6 +329,8 @@ interface FederationMapGraph {
   index: Map<HexKey, number>;
   neighbors: Int32Array;
   degrees: Uint8Array;
+  /** 所有坐标均在 [-15,16] 时预存 (q+15)|((r+15)<<5)，否则为 null（拓扑键回退字符串）。 */
+  coordBase: Int32Array | null;
 }
 
 const federationGraphByMap = new WeakMap<GameState['map'], FederationMapGraph>();
@@ -341,12 +343,21 @@ function federationMapGraph(map: GameState['map']): FederationMapGraph {
   const index = new Map<HexKey, number>(keys.map((key, i) => [key, i]));
   const neighbors = new Int32Array(keys.length * 6);
   const degrees = new Uint8Array(keys.length);
+  let coordBase: Int32Array | null = new Int32Array(keys.length);
   for (let i = 0; i < keys.length; i++) {
     const nb = mapNeighbors(map, keys[i]!);
     degrees[i] = nb.length;
     for (let j = 0; j < nb.length; j++) neighbors[i * 6 + j] = index.get(nb[j]!)!;
+    if (coordBase !== null) {
+      const { q, r } = parseHexKey(keys[i]!);
+      if (Number.isInteger(q) && Number.isInteger(r) && q >= -15 && q <= 16 && r >= -15 && r <= 16) {
+        coordBase[i] = (q + 15) | ((r + 15) << 5);
+      } else {
+        coordBase = null;
+      }
+    }
   }
-  graph = { keys, index, neighbors, degrees };
+  graph = { keys, index, neighbors, degrees, coordBase };
   federationGraphByMap.set(map, graph);
   return graph;
 }
@@ -985,6 +996,8 @@ const TOPOLOGY_KEY_CACHE = new WeakMap<GameState, Map<PlayerIndex, string>>();
  * 形状与最少卫星只依赖规则配置、种族、联邦门槛及各格 PV/入邦/可放卫星/是否空格，
  * 与资源、魔力、分数无关；pv=0 且未入邦且不可放卫星的格在形状算法中完全惰性，无需编码。
  */
+let topologyPackBuf = new Uint16Array(256);
+
 function federationTopologyKey(state: GameState, idx: PlayerIndex): string {
   let bySeat = TOPOLOGY_KEY_CACHE.get(state);
   if (bySeat === undefined) {
@@ -995,18 +1008,43 @@ function federationTopologyKey(state: GameState, idx: PlayerIndex): string {
   if (hit !== undefined) return hit;
   const p = state.players[idx]!;
   const extending = p.faction === 'ivits' && existingFederationHexes(state, idx).size > 0;
-  const parts: string[] = [state.config.federationRoutes ?? 'legacy', state.config.ivitsFederationRules ?? 'legacy', p.faction,
-    String(federationThreshold(state, idx, extending)), String(extending)];
-  for (const hex of mapKeys(state.map)) {
-    const cell = state.map[hex]!;
-    const pv = federationPvOf(state, idx, hex);
-    const inFed = cell.federations.includes(idx);
-    const placeable = satellitePlaceable(state, hex);
-    if (pv === 0 && !inFed && !placeable) continue;
-    const bits = 8 * pv + 4 * Number(inFed) + 2 * Number(placeable) + Number(cell.planet === 'empty');
-    parts.push(hex + ':' + bits);
+  const head = `${state.config.federationRoutes ?? 'legacy'}|${state.config.ivitsFederationRules ?? 'legacy'}|${p.faction}|${federationThreshold(state, idx, extending)}|${extending}|`;
+  const graph = federationMapGraph(state.map);
+  const { keys, coordBase } = graph;
+  if (topologyPackBuf.length < keys.length) topologyPackBuf = new Uint16Array(keys.length);
+  let len = 0;
+  let overflow = false;
+  if (coordBase !== null) {
+    for (let i = 0; i < keys.length; i++) {
+      const cell = state.map[keys[i]!]!;
+      const pv = federationPvOf(state, idx, keys[i]!);
+      const inFed = cell.federations.includes(idx);
+      const placeable = satellitePlaceable(state, keys[i]!);
+      if (pv === 0 && !inFed && !placeable) continue;
+      if (pv > 7) {
+        overflow = true;
+        break;
+      }
+      const bits = 8 * pv + 4 * Number(inFed) + 2 * Number(placeable) + Number(cell.planet === 'empty');
+      topologyPackBuf[len++] = coordBase[i]! | (bits << 10);
+    }
   }
-  const key = parts.join('|');
+  let key: string;
+  if (coordBase !== null && !overflow) {
+    key = head + String.fromCharCode(...topologyPackBuf.subarray(0, len));
+  } else {
+    const parts: string[] = [];
+    for (const hex of keys) {
+      const cell = state.map[hex]!;
+      const pv = federationPvOf(state, idx, hex);
+      const inFed = cell.federations.includes(idx);
+      const placeable = satellitePlaceable(state, hex);
+      if (pv === 0 && !inFed && !placeable) continue;
+      const bits = 8 * pv + 4 * Number(inFed) + 2 * Number(placeable) + Number(cell.planet === 'empty');
+      parts.push(hex + ':' + bits);
+    }
+    key = head + parts.join('|');
+  }
   bySeat.set(idx, key);
   return key;
 }

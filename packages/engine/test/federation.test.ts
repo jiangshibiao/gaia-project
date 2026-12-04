@@ -881,4 +881,44 @@ describe('联邦子集合并枚举（3+ 分量）', () => {
     state.players[0]!.advTechTiles.push({ id: 'advtech1', covers: 'tech3' });
     expect(pvs()).toEqual([1, 2, 2, 3, 3]);
   });
+
+  it('打包拓扑键在不同坐标同构地图间不串缓存，越界坐标回退结果一致', () => {
+    const buildAt = (dq: number) => rig((s) => {
+      s.map = {};
+      const second: [number, number] = dq === 0 ? [0, 1] : [2, 0];
+      const cells: [number, number, 'terra' | 'oxide' | 'empty'][] = [
+        [0, 0, 'terra'], [1, 0, 'empty'], [second[0], second[1], 'oxide'],
+        [4, 0, 'terra'], [5, 0, 'empty'], [6, 0, 'oxide'],
+      ];
+      for (const [q, r, planet] of cells) {
+        s.map[`${q + dq},${r}` as HexKey] = { sector: '1', planet, deepSpace: false, federations: [] };
+      }
+      // 图 A：左侧两建筑直连，4+4=8 PV 独立达标（0 卫星）；图 B：左侧 3 PV、右侧 6 PV，均须卫星桥接。
+      const typeA = dq === 0 ? 'pi' : 'ts';
+      s.map[`${0 + dq},0` as HexKey]!.building = { type: typeA, player: 0 };
+      s.map[`${second[0] + dq},${second[1]}` as HexKey]!.building = { type: dq === 0 ? 'ac2' : 'mine', player: 0 };
+      s.map[`${4 + dq},0` as HexKey]!.building = { type: 'pi', player: 0 };
+      s.map[`${6 + dq},0` as HexKey]!.building = { type: 'lab', player: 0 };
+      s.players[0]!.techTiles.push('tech3');
+    });
+    const a = buildAt(0);
+    const b = buildAt(1);
+    expect(createFederationQuote()(a, 0, Infinity)?.satellites).toBe(0);
+    expect(createFederationQuote()(b, 0, Infinity)?.satellites).not.toBe(0);
+    // 坐标越界（q=20 > 16）触发字符串回退，与平移回 [-15,16] 内的同构局面形状一致。
+    const far = buildAt(20);
+    const near = buildAt(1);
+    const strip = (s: GameState) => enumerateFederationShapes(s, 0).map((sh) => ({
+      planets: sh.planets.map((h) => {
+        const [q, r] = h.split(',').map(Number);
+        return `${q! - (s === far ? 20 : 1)},${r}`;
+      }).sort(),
+      satellites: sh.satellites.map((h) => {
+        const [q, r] = h.split(',').map(Number);
+        return `${q! - (s === far ? 20 : 1)},${r}`;
+      }).sort(),
+    }));
+    expect(strip(far)).toEqual(strip(near));
+    expect(createFederationQuote()(far, 0, Infinity)?.satellites).toBe(createFederationQuote()(near, 0, Infinity)?.satellites);
+  });
 });
