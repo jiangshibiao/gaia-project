@@ -938,18 +938,18 @@ export function createFederationQuote() {
 function cheapestFederation(
   state: GameState, idx: PlayerIndex, distances: Map<string, number>, budget: number,
 ): { satellites: number; tokens: FederationTokenId[] } | null {
-  const tokens = availableTokenIds(state, idx);
-  if (tokens.length === 0) return null;
   const key = federationTopologyKey(state, idx);
   let satellites = distances.get(key);
   if (satellites === undefined) {
     satellites = Infinity;
     for (const shape of federationShapesCached(state, idx)) {
-      satellites = Math.min(satellites, shape.satellites.length);
+      if (shape.satellites.length < satellites) satellites = shape.satellites.length;
     }
     distances.set(key, satellites);
   }
-  return Number.isFinite(satellites) && satellites <= Math.min(budget, satelliteSupply(state, idx)) ? { satellites, tokens } : null;
+  if (!Number.isFinite(satellites) || satellites > Math.min(budget, satelliteSupply(state, idx))) return null;
+  const tokens = availableTokenIds(state, idx);
+  return tokens.length > 0 ? { satellites, tokens } : null;
 }
 
 /** 枚举 form-federation 行动（形状 × 可拿标记；卫星费用负担得起的才枚举）。 */

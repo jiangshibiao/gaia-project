@@ -156,6 +156,20 @@ export function computeMineTarget(
   return computeMineTargetWithContext(state, idx, hexKey, opts, sources, rangeOf(p) + (opts?.tempRange ?? 0));
 }
 
+function rangeQicBoost(
+  state: GameState,
+  idx: PlayerIndex,
+  hexKey: HexKey,
+  sources: HexKey[] | undefined,
+  range: number,
+  free: boolean,
+  unlimitedRange: boolean,
+): number {
+  if (free || unlimitedRange) return 0;
+  const need = minDistanceToAny(state.map, sources ?? rangeSources(state, idx), hexKey) - range;
+  return need > 0 ? Math.ceil(need / 2) : 0;
+}
+
 /** 包内共享：枚举全图目标时复用预计算的 range，避免逐格重算研究轨与射程片。 */
 export function computeMineTargetWithContext(
   state: GameState,
@@ -171,13 +185,6 @@ export function computeMineTargetWithContext(
     return null;
   }
   const freeSteps = opts?.freeTerraformSteps ?? 0;
-  const qicBoost = (free: boolean): number => {
-    if (free || opts?.unlimitedRange === true) {
-      return 0;
-    }
-    const need = minDistanceToAny(state.map, sources ?? rangeSources(state, idx), hexKey) - range;
-    return need > 0 ? Math.ceil(need / 2) : 0;
-  };
 
   // Lantids：在对手已殖民星球上建附加矿（免 terraform 免居住费，矿费照付，射程照常）。
   if (p.faction === 'lantids' && hex.additionalMine === undefined) {
@@ -194,7 +201,7 @@ export function computeMineTargetWithContext(
         paidTerraformSteps: 0,
         ore: 1,
         credits: 2,
-        qic: qicBoost(false),
+        qic: rangeQicBoost(state, idx, hexKey, sources, range, false, opts?.unlimitedRange === true),
         gaiaformerRecover: false,
       };
     }
@@ -246,7 +253,7 @@ export function computeMineTargetWithContext(
     ore += 1;
     credits += 2;
   }
-  qic += qicBoost(gaiaformerRecover);
+  qic += rangeQicBoost(state, idx, hexKey, sources, range, gaiaformerRecover, opts?.unlimitedRange === true);
   return {
     kind: planet === 'asteroid' ? 'asteroid' : 'normal',
     planet,

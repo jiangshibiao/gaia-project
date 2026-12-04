@@ -217,8 +217,14 @@ export function applyImmediateGaiaProject(
 // ship-action（12 格）
 // ---------------------------------------------------------------------------
 
+const SHIP_ACTION_KEYS = Object.fromEntries(
+  Object.entries(SHIP_ACTION_SPACES).flatMap(([ship, actions]) =>
+    actions.map((action) => [action, `${ship}:${action}`]),
+  ),
+) as Record<ShipActionId, string>;
+
 function shipActionKey(ship: ShipId, action: ShipActionId): string {
-  return `${ship}:${action}`;
+  return SHIP_ACTION_KEYS[action] ?? `${ship}:${action}`;
 }
 
 /** 玩家是否解锁某船行动格（有穿梭机 + 该格在本船 + 本轮未用）。 */
@@ -227,7 +233,7 @@ function shipActionAvailable(state: GameState, idx: PlayerIndex, ship: ShipId, a
   return (
     p.shuttles.some((s) => s.ship === ship) &&
     SHIP_ACTION_SPACES[ship].includes(action) &&
-    !state.board.shipActionsUsed.includes(shipActionKey(ship, action))
+    !state.board.shipActionsUsed.includes(SHIP_ACTION_KEYS[action] ?? shipActionKey(ship, action))
   );
 }
 
@@ -272,7 +278,8 @@ export function enumerateShipActions(state: GameState, idx: PlayerIndex): Action
       continue;
     }
     for (const actionId of SHIP_ACTION_SPACES[ship.id]) {
-      if (!shipActionAvailable(state, idx, ship.id, actionId) || !canAffordShipAction(state, idx, actionId)) {
+      if (state.board.shipActionsUsed.includes(SHIP_ACTION_KEYS[actionId] ?? shipActionKey(ship.id, actionId)) ||
+          !canAffordShipAction(state, idx, actionId)) {
         continue;
       }
       const push = (payload?: ActionPayload): void => {
