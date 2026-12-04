@@ -188,9 +188,9 @@ function federationThreshold(state: GameState, idx: PlayerIndex, extending: bool
 /** 玩家已有联邦的全部 hex（星球+卫星+空间站；federations 登记）。 */
 function existingFederationHexes(state: GameState, idx: PlayerIndex): Set<HexKey> {
   const out = new Set<HexKey>();
-  for (const [key, hex] of Object.entries(state.map)) {
-    if (hex.federations.includes(idx)) {
-      out.add(key as HexKey);
+  for (const key of mapKeys(state.map)) {
+    if (state.map[key]!.federations.includes(idx)) {
+      out.add(key);
     }
   }
   return out;
@@ -305,14 +305,12 @@ function connectedComponents(state: GameState, hexes: HexKey[]): HexKey[][] {
     const start = remaining.values().next().value as HexKey;
     remaining.delete(start);
     const comp = [start];
-    const queue = [start];
-    for (let head = 0; head < queue.length; head++) {
-      const cur = queue[head]!;
+    for (let head = 0; head < comp.length; head++) {
+      const cur = comp[head]!;
       for (const nb of mapNeighbors(state.map, cur)) {
         if (remaining.has(nb)) {
           remaining.delete(nb);
           comp.push(nb);
-          queue.push(nb);
         }
       }
     }
@@ -715,17 +713,19 @@ const FEDERATION_SHAPES_CACHE = new WeakMap<GameState, Map<PlayerIndex, Federati
 
 function computeFederationShapes(state: GameState, idx: PlayerIndex): FederationShape[] {
   const p = state.players[idx]!;
-  const fedHexes = existingFederationHexes(state, idx);
-  const ivitsExtending = p.faction === 'ivits' && fedHexes.size > 0;
+  const fedHexes = p.faction === 'ivits' ? existingFederationHexes(state, idx) : null;
+  const ivitsExtending = fedHexes !== null && fedHexes.size > 0;
 
   // 相邻约束的禁格：已有联邦格 + 其邻格（Ivits 扩展模式豁免——必须连入已有联邦）。
   const forbidden = new Set<HexKey>();
   if (!ivitsExtending) {
-    for (const h of fedHexes) {
-      forbidden.add(h);
-      for (const nb of mapNeighbors(state.map, h)) {
-        forbidden.add(nb);
-      }
+    const { keys, neighbors, degrees } = federationMapGraph(state.map);
+    for (let i = 0; i < keys.length; i++) {
+      const key = keys[i]!;
+      if (!state.map[key]!.federations.includes(idx)) continue;
+      forbidden.add(key);
+      const deg = degrees[i]!;
+      for (let j = 0; j < deg; j++) forbidden.add(keys[neighbors[i * 6 + j]!]!);
     }
   }
 
@@ -741,7 +741,7 @@ function computeFederationShapes(state: GameState, idx: PlayerIndex): Federation
     candidates.push(key);
   }
   const threshold = federationThreshold(state, idx, ivitsExtending);
-  const baseHexes = ivitsExtending ? [...fedHexes] : [];
+  const baseHexes = fedHexes !== null && ivitsExtending ? [...fedHexes] : [];
   const basePv = baseHexes.reduce((s, h) => s + federationPvOf(state, idx, h), 0);
   // Newly joined buildings and upgrades can bring the existing federation to 7X
   // before the player takes the main action to claim the next token.
