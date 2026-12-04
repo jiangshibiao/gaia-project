@@ -1,4 +1,4 @@
-import { enumerateFederationShapes, FEDERATION_MIN_POWER, mapNeighbors, type GameState, type HexKey, type PlayerIndex } from '@gaia/engine';
+import { enumerateFederationShapes, FEDERATION_MIN_POWER, mapKeys, mapNeighbors, type GameState, type HexKey, type PlayerIndex } from '@gaia/engine';
 
 export function federationPowerThreshold(state: GameState, seat: PlayerIndex): number {
   const p = state.players[seat]!;
@@ -122,10 +122,10 @@ export function federationSatelliteDistance(
 function satelliteForbiddenHexes(state: GameState, seat: PlayerIndex): Set<HexKey> {
   const forbidden = new Set<HexKey>();
   if (state.players[seat]!.faction === 'ivits') return forbidden;
-  for (const [key, hex] of Object.entries(state.map)) {
-    if (!hex.federations.includes(seat)) continue;
-    forbidden.add(key as HexKey);
-    for (const nb of mapNeighbors(state.map, key as HexKey)) forbidden.add(nb);
+  for (const key of mapKeys(state.map)) {
+    if (!state.map[key]!.federations.includes(seat)) continue;
+    forbidden.add(key);
+    for (const nb of mapNeighbors(state.map, key)) forbidden.add(nb);
   }
   return forbidden;
 }

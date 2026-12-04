@@ -150,7 +150,8 @@ export function developmentBundleCoverage(ctx: EvalCtx): number {
   const p = ctx.me;
   const targets: { ore: number; credits: number }[] = [];
   if (p.buildings.mine > 0) targets.push({ ore: 1, credits: 2 });
-  for (const [hexKey, hex] of Object.entries(ctx.state.map)) {
+  for (const hexKey of mapKeys(ctx.state.map)) {
+    const hex = ctx.state.map[hexKey]!;
     const type = hex.building?.type;
     if (hex.building?.player !== ctx.seat) continue;
     let next: Parameters<typeof upgradeCost>[3][] = [];
@@ -159,7 +160,7 @@ export function developmentBundleCoverage(ctx: EvalCtx): number {
     if (type === 'lab') next = ctx.me.faction === 'bescods' ? ['pi'] : ['pi', 'ac1', 'ac2'];
     for (const to of next) {
       if (p.buildings[to] <= 0) continue;
-      const cost = upgradeCost(ctx.state, ctx.seat, hexKey as HexKey, to);
+      const cost = upgradeCost(ctx.state, ctx.seat, hexKey, to);
       targets.push({ ore: cost.ore, credits: cost.credits });
     }
   }
@@ -654,9 +655,10 @@ export function rangeSources(state: GameState, seat: PlayerIndex): HexKey[] {
   const hit = bySeat.get(seat);
   if (hit !== undefined) return hit;
   const out = colonizedHexes(state.map, seat);
-  for (const [key, hex] of Object.entries(state.map)) {
-    if (hex.building?.type === 'sp' && hex.building.player === seat) out.push(key as HexKey);
-    if (hex.planet === 'lost' && hex.satelliteOf === seat) out.push(key as HexKey);
+  for (const key of mapKeys(state.map)) {
+    const hex = state.map[key]!;
+    if (hex.building?.type === 'sp' && hex.building.player === seat) out.push(key);
+    if (hex.planet === 'lost' && hex.satelliteOf === seat) out.push(key);
   }
   bySeat.set(seat, out);
   return out;
@@ -669,10 +671,11 @@ export const COLONIZABLE: ReadonlySet<string> = new Set([
 export function reachablePlanets(state: GameState, seat: PlayerIndex, range: number): number {
   const sources = rangeSources(state, seat);
   let n = 0;
-  for (const [key, hex] of Object.entries(state.map)) {
+  for (const key of mapKeys(state.map)) {
+    const hex = state.map[key]!;
     if (!COLONIZABLE.has(hex.planet)) continue;
     if (hex.building?.player === seat) continue;
-    if (minDistanceToAny(state.map, sources, key as HexKey) <= range) n++;
+    if (minDistanceToAny(state.map, sources, key) <= range) n++;
   }
   return n;
 }
@@ -706,17 +709,28 @@ export function ac2SpecialValue(ctx: EvalCtx): number {
 function tech3FederationValue(ctx: EvalCtx, enabled: boolean): number {
   const weight = ctx.cfg.tech.federationPassiveMult;
   if (weight === 0) return 0;
-  const covered = new Set(ctx.me.advTechTiles.map((t) => t.covers));
-  const active = ctx.me.techTiles.includes('tech3') && !covered.has('tech3');
+  let covered = false;
+  for (const t of ctx.me.advTechTiles) {
+    if (t.covers === 'tech3') {
+      covered = true;
+      break;
+    }
+  }
+  const active = ctx.me.techTiles.includes('tech3') && !covered;
   if (active === enabled) return 0;
-  const affected = (Object.entries(ctx.state.map) as [HexKey, (typeof ctx.state.map)[HexKey]][]).some(([key, hex]) => {
+  let affected = false;
+  for (const key of mapKeys(ctx.state.map)) {
+    const hex = ctx.state.map[key]!;
     const type = hex.building?.type;
-    if (hex.building?.player !== ctx.seat || (type !== 'pi' && type !== 'ac1' && type !== 'ac2')) return false;
-    if (hex.federations.includes(ctx.seat)) return false;
-    return ctx.me.faction === 'ivits' || !mapNeighbors(ctx.state.map, key).some(
+    if (hex.building?.player !== ctx.seat || (type !== 'pi' && type !== 'ac1' && type !== 'ac2')) continue;
+    if (hex.federations.includes(ctx.seat)) continue;
+    if (ctx.me.faction === 'ivits' || !mapNeighbors(ctx.state.map, key).some(
       (h) => ctx.state.map[h]?.federations.includes(ctx.seat) === true,
-    );
-  });
+    )) {
+      affected = true;
+      break;
+    }
+  }
   if (!affected) return 0;
   const before = fewestFederationSatellites(ctx.state, ctx.seat);
   const next = cloneState(ctx.state);
