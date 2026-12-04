@@ -7195,3 +7195,19 @@ R1–R4 已登船主决策点（936 个座位回合），并与 78 桌真人日�
 8. **轮末推演仲裁的有效边界（核心方法论）**：
    - **立即入账保底 VP 且抢占共享格（`shipVpBeforePass`，已采纳四池 +0.177 VP）**：花已有 2Q 立刻把 +8~15 VP 落袋，同时剥夺对手 R6 抢格机会；即便推迟 Pass 让出推进片（差 3~4 VP）仍稳赚。
    - **先付 VP 购买不确定的末轮期权（`exploreBeforePass`）或中盘打断手序（`shipTechTilePlayout`）**：收益依赖 R6 后续资源与抢格、且推迟 Pass 损失先手/推进片，冻结对手的单轨迹推演系统性高估其净收益，四家同用后归零或为负。**后续轮末仲裁仅限「立即入账 VP / 无额外主行动消耗的免费收尾」，不做付分买期权或中盘改序。**
+
+### 末轮八矿用尽「免费兑换补款 → 升站收回矿 → 重建矿」（`endgamePassMineSupplyConversion`，独立池 80 桌 −0.044 VP 证伪已撤回）与内部推演策略泄漏发现
+
+1. **漏项定位（`goal-r6-pass-dissect.ts`，拆解通用 Pass 扫描中 R6 的 `upgrade:ts` 正向点）**：
+   - `230116` R6 Xenos 八枚矿已全部在图（`buildings.mine === 0`，故 `enumerateBuildMine` 恒为空）；升 1 矿为 TS 后剩 `ore=0, qic=1`，须先 `q-o` 换 1 矿才能在母星 `4,3`（第 9 扇区）重建矿，真实终分 **135 → 138（+3 VP）**。
+   - 生产已有 `tradingStationBeforeFinalPass`（`endgamePassMineSupply=true`）用精确 `cashOutVp` 比较「直接 Pass / 只升站 / 升站后重建」，但**只检查升站后当前库存下的 `enumerateBuildMine`，漏掉升站前先用免费兑换（`q-o` 补矿、`o-c/k-c/pw1-c` 补钱）补款的路径**。由于升 TS 只耗矿和钱、不耗 QIC，把 `q-o` 放在升站**之前**（`[q-o, upgrade→ts]`）可直接复用 `continuePayment` 前缀机制，无需介入 `turnHold`。
+2. **架构发现：`createBaseAgent` 继承 `overrides` 导致非 rollout 门控的后处理器污染内部推演**：
+   - 用 `goal-first-state-diff.ts` 逐行动对比 `stableStringify(state)` 证实：第 432 步状态哈希完全一致，第 433 步 R6 MPC 却改选了不同行动！
+   - 原因：`createBaseAgent` 用 `mergeCfg(overrides, { leaf: { endgameRollout: { enabled: false } } })` 构造内部推演策略。`shipVpBeforePass` 因挂在 `endgameRollout.enabled` 下天然在内部推演中关闭；而 `considerPassOrArtifact` 中的后处理器直接读 `ctx.cfg.leaf.*`，开启实验开关会**同步改变内部推演里四家的行为**，从而扰动所有 R6 MPC 节点的模拟未来并引发蝴蝶效应。
+   - 对策：在 `createBaseAgent` 中显式冻结实验后处理器（`endgamePassMineSupplyConversion: false`），隔离直接收益与模拟漂移。
+3. **实现**：提取 `tradingStationSequenceBeforeFinalPass(state, seat, legal, allowConversion)`（原 `tradingStationBeforeFinalPass` 保持 `allowConversion=false` 薄包装，零差异）；仅当直接路径无正收益且开启 `leaf.endgamePassMineSupplyConversion`（默认 `false`）时，枚举 `enumerateFreeActions` 的 1–2 步免费兑换前缀，再按真实升站费、真实建矿枚举与精确 `cashOutVp` 比价，严格更优才返回 `[...prefix, station]`；配 `q-o` 一步补矿与 `k-c×2` 两步补钱手术回归（typecheck 与 4 项测试全绿）。
+4. **16 桌快筛（`exp-msc1-230101` vs `exp-svb1-80-230101`，冻结内部推演）**：**−0.078 VP**（126.438 vs 126.516），14 桌逐字节零差异，仅 `230105`（−0.75）与 `230116`（−0.50）变动；两桌触发者本人均精确 **+3 VP**（`230116` Xenos 135→138、`230105` seat3 131→134），但对手合计 −5~−6 VP（零和终局名次与卡位转移）。已扩跑 `230101` 与 `360101` 全量 80 桌（`exp-msc1-80-230101` / `exp-msc1-360101`）。
+5. **全量结果与不采纳结论**：
+   - **独立池 `230101` 全量 80 桌**：**−0.0437 ± 0.0251 VP/座（0 胜 4 负 76 平）**——4 个变动桌全负（`230105` −0.75、`230116` −0.50、`230123` −0.50、`230159` −1.75）；
+   - 全新池 `360101` 已完成的 48 桌：**−0.0104 VP**（1 胜 1 负 46 平），两池合计 −0.031 VP（1 胜 5 负），提前终止剩余跑批并确认子进程全部退出、清理中断目录。
+   - **证伪机理**：末轮八矿用尽时用兑换补款「升站 + 重建」，本人虽在静态 `cashOutVp` 下精确 +1~+3 VP，但新增的 TS/矿主要赚的是**零和的终局排名分（扇区/建筑）与 Pass 计数**，对手被挤掉名次后还会在剩余 R6 手数中改换抢分路径，导致全桌总 VP 稳定微负。**不采纳，全部代码与测试已精确撤回至 `3cdf878`。**
