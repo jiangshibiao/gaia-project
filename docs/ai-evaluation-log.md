@@ -7252,3 +7252,21 @@ R1–R4 已登船主决策点（936 个座位回合），并与 78 桌真人日�
 - **热点分布（`node --cpu-prof`，总 CPU 19.77s）**：`playoutR6ToEnd` 占 **78.1%**；`r6RolloutCandidates` 重复算单步前瞻仅占 **0.34%**（内部推演每根候选数百手，摊薄了根节点开销），不值得重构；自身耗时前列为 `cloneState` 9.57%、联邦形状计算 ~7%、`cashOutVp` 4.96%。
 - **`TOPOLOGY_SHAPES_CACHE` 4096 vs 65536 交替实测**（`230104–230106` 3 局，预热后 `/usr/bin/time -l`）：4096 为 **42.07s**（峰值 RSS 308 MB），65536 为 **43.00s**（峰值 RSS 307 MB），终分逐字节一致——R6 逐步改变版图导致跨分支拓扑极少重复，扩大缓存无收益，维持 4096。
 - **其他核查**：`scoreInspectArtifact` 与引擎 13 种圣器即时效果完全一致（`art-track` 等按当前等级计价属有意避免投机）；`mcts.ts` 为早期原型（推演内拒绝全部蹭魔、跳过免费兑换、对手恒 Pass），确认不启用。
+
+### 前中期扩张与成簇链路综合诊断（阶段收敛判断）
+
+1. **核心出血链（多源数据互证）**：
+   - R1 单步前瞻中「升 Lab + 收入片（`tech8/tech6`）+ `eco/sci`」≈ +89 分，远高于建矿（≈ +34 分），导致 R1 矿石被升级耗尽（R1–R3 建矿 **1.86 次/座** vs 真人 **6.23**）；
+   - R2/R3 有 **81%–89%** 的主决策无合法矿可建（`ore0` 135 次、`credit<2` 63 次、射程内需 QIC/多铲 199 次）；
+   - R4 轮首未入邦电力仅 **3.73 PV**（真人 7.23 PV），终局 TS 仅 **0.86 座**（真人 2.61），普通联邦 **1.96 个**却耗 **7.29 颗卫星**（3.75/联邦 vs 真人 2.54）；
+   - 魔力侧：AI 循环总豆数不低于真人，但 II 区滞留 ~2.95 颗、III 区仅 ~0.46 颗，导致船上 3 魔升 TS/Lab 与公共魔力格使用不足。
+2. **为什么局部修补均无法突破（本轮 + 历史全量证据）**：
+   - **静态估价耦合均衡**：在 `ore=2.5 / credits=1 / knowledge=2.5 / qic=4 / spendPower=1.8` 的统一单价下，收入片与收入轨在 `scoreAction + 1.2×evaluateState` 和轮首 `H` 中均享有高额 NPV；任何单边抬升扩张/射程/烧脑/早 PI 的改动都会挤占「Lab → 科技片 → 免费科研」引擎，虽使版图指标更像真人，但自对弈终分稳定下降（`reachableRangeMult=3` −6.83 VP、Nevlas PI 序列 −1.86 VP、`tech8→tech9` −16.67 VP 等）。
+   - **冻结对手的推演盲区**：`roundRollout` 不模拟对手抢格与互喂蹭魔，对「提前付成本蓄力（烧脑/登船/中盘购片）」的期权价值估计失真；而一旦在真实四家对局中强行介入中盘手序或付分买期权，又会因 Pass 顺位与推进片分配产生 ±15 VP 的混沌波动（`shipTechTilePlayout` 四池两正两负、`exploreBeforePass` 两池 +0.045 VP 噪声）。
+   - **轮初 `H` 的超参已全面扫平**：`rootCap(3/4/5)`、`branch(3/4)`、`depth`、`diverseRoots`、`shipMult`、`mineAssetMult`、`researchCommitMult(0/1/2)`、`closingHorizon`、`useEvaluateState` 均已完成配对消融，唯一正向峰值为当前生产配置。
+3. **已被验证有效的增量来源**：
+   - **零决策差异的引擎提速**（累计 27.6%+，为更大样本验证提供算力）；
+   - **真实 `cashOutVp` 整局终分推演**（R5 首手 + R6 前 6 手 MPC 累计 +5.29 VP）；
+   - **轮末立即入账保底 VP 的窄口径仲裁**（`shipVpBeforePass` 四池 +0.177 VP）；
+   - **确定性的支付/溢出/收尾补全**（`sellOverflowOreBeforeIncome`、`researchBeforeOverflow`、`collectBeforePass`、`cashRecoverablePower`、`fundReimbursedUpgrade`、`buildBeforeFederation` 等）。
+4. **后续突破方向**：在保持现有手工估价体系不退化的前提下，向 160+ VP / ≥3 联邦迈进需要引入**跨轮协同的策略层升级**（例如：以真实自对弈终分/真人高分局为监督信号训练紧凑的局面价值网络替代手工 `H` 与 `evaluateState`，或采用种群化自对弈探索脱离低收入轨均衡的整局开局策略），而非继续叠加局部启发式权重。
