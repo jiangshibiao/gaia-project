@@ -7270,3 +7270,11 @@ R1–R4 已登船主决策点（936 个座位回合），并与 78 桌真人日�
    - **轮末立即入账保底 VP 的窄口径仲裁**（`shipVpBeforePass` 四池 +0.177 VP）；
    - **确定性的支付/溢出/收尾补全**（`sellOverflowOreBeforeIncome`、`researchBeforeOverflow`、`collectBeforePass`、`cashRecoverablePower`、`fundReimbursedUpgrade`、`buildBeforeFederation` 等）。
 4. **后续突破方向**：在保持现有手工估价体系不退化的前提下，向 160+ VP / ≥3 联邦迈进需要引入**跨轮协同的策略层升级**（例如：以真实自对弈终分/真人高分局为监督信号训练紧凑的局面价值网络替代手工 `H` 与 `evaluateState`，或采用种群化自对弈探索脱离低收入轨均衡的整局开局策略），而非继续叠加局部启发式权重。
+
+### `free-mine` / `gain-tech-tile` 待决响应的真实终分反事实扫描（低频，不接入）
+
+- **背景**：`roundRollout` 与 `endgameRollout` 均在 `state.pending !== null` 时跳过，`free-mine`（`techlf1`/`fedlf3`/`fedlf4`）与 `gain-tech-tile`（`fedlf2`/Space-Giants PI）仅靠单步前瞻选择。
+- **扫描结果（`goal-pending-cf-probe.ts`，16 桌 64 座 R4–R6）**：共仅 **10 次**多候选待决（`free-mine` 7 次、`gain-tech-tile` 3 次——绝大多数升级/船格已在原子行动载荷中预选完毕）：
+  - `free-mine`：`230104` R4 Ambas 反事实 +20 VP 属「R4 富叶值选扩张点 vs 内部 R5/R6 收官近视策略」的推演策略失配；**R5 仅 `230113` 1 次（+3 VP）**；
+  - `gain-tech-tile`：仅 `230114` R4 Space-Giants 1 次同高级片改免费升轨（`terra→sci`，+7 VP）。
+- **结论**：触发面不足桌数 10%、R5–R6 尤少，且 R4 受推演策略失配影响，预期全局增益远低于噪声阈值，不引入待决整局推演仲裁。生产代码零改动。
