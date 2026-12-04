@@ -265,6 +265,14 @@ function resourcesAfterShipCost(state: GameState, idx: PlayerIndex, action: Ship
   };
 }
 
+function pushShipAction(out: Action[], actionId: ShipActionId, ship: ShipId, payload?: ActionPayload): void {
+  out.push(
+    payload !== undefined
+      ? { type: 'ship-action', action: actionId, ship, payload }
+      : { type: 'ship-action', action: actionId, ship },
+  );
+}
+
 /** 枚举 ship-action。 */
 export function enumerateShipActions(state: GameState, idx: PlayerIndex): Action[] {
   if (!state.config.lostFleet) {
@@ -274,38 +282,39 @@ export function enumerateShipActions(state: GameState, idx: PlayerIndex): Action
   const out: Action[] = [];
   let sources: HexKey[] | undefined;
   for (const ship of state.board.ships) {
-    if (!p.shuttles.some((s) => s.ship === ship.id)) {
-      continue;
+    let docked = false;
+    for (const shuttle of p.shuttles) {
+      if (shuttle.ship === ship.id) {
+        docked = true;
+        break;
+      }
     }
-    for (const actionId of SHIP_ACTION_SPACES[ship.id]) {
-      if (state.board.shipActionsUsed.includes(SHIP_ACTION_KEYS[actionId] ?? shipActionKey(ship.id, actionId)) ||
+    if (!docked) continue;
+    const shipId = ship.id;
+    for (const actionId of SHIP_ACTION_SPACES[shipId]) {
+      if (state.board.shipActionsUsed.includes(SHIP_ACTION_KEYS[actionId] ?? shipActionKey(shipId, actionId)) ||
           !canAffordShipAction(state, idx, actionId)) {
         continue;
       }
-      const push = (payload?: ActionPayload): void => {
-        out.push(
-          payload !== undefined
-            ? { type: 'ship-action', action: actionId, ship: ship.id, payload }
-            : { type: 'ship-action', action: actionId, ship: ship.id },
-        );
-      };
       const def = SHIP_ACTIONS[actionId];
       switch (def.effect.kind) {
         case 'rescore-federation-full': {
-          const ids = [...new Set(p.federationTokens.map((t) => t.id))];
-          for (const federationToken of ids) {
-            push({ federationToken });
+          const seenTokens = new Set<string>();
+          for (const t of p.federationTokens) {
+            if (seenTokens.has(t.id)) continue;
+            seenTokens.add(t.id);
+            pushShipAction(out, actionId, shipId, { federationToken: t.id });
           }
           break;
         }
         case 'vp-per-planet-type':
         case 'vp-per-standard-tech-tile':
         case 'gain':
-          push();
+          pushShipAction(out, actionId, shipId);
           break;
         case 'gain-tech-tile':
           for (const choice of enumerateTechTileChoices(state, idx, { fromShips: true, qicCost: def.cost.qic ?? 0 })) {
-            push(payloadFromTechChoice(choice));
+            pushShipAction(out, actionId, shipId, payloadFromTechChoice(choice));
           }
           break;
         case 'free-upgrade': {
@@ -319,10 +328,10 @@ export function enumerateShipActions(state: GameState, idx: PlayerIndex): Action
                 if (choices !== null) {
                   // 升 lab 拿科技板：每个目标格 × 每组拿板选择（与正常升级一致）。
                   for (const choice of choices) {
-                    push({ hex: key, ...payloadFromTechChoice(choice) });
+                    pushShipAction(out, actionId, shipId, { hex: key, ...payloadFromTechChoice(choice) });
                   }
                 } else {
-                  push({ hex: key });
+                  pushShipAction(out, actionId, shipId, { hex: key });
                 }
               }
             }
@@ -331,15 +340,15 @@ export function enumerateShipActions(state: GameState, idx: PlayerIndex): Action
         }
         case 'research':
           for (const adv of legalResearchAdvances(state, idx, TRACKS)) {
-            push(payloadFromResearchChoice(adv));
+            pushShipAction(out, actionId, shipId, payloadFromResearchChoice(adv));
           }
-          push(); // 放弃升轨（参考允许 decline up，行动格仍消耗）
+          pushShipAction(out, actionId, shipId); // 放弃升轨（参考允许 decline up，行动格仍消耗）
           break;
         case 'gaia-project-immediate':
           sources ??= rangeSources(state, idx);
           for (const key of mapKeys(state.map)) {
             if (computeImmediateGaiaTarget(state, idx, key, undefined, sources) !== null) {
-              push({ hex: key });
+              pushShipAction(out, actionId, shipId, { hex: key });
             }
           }
           break;
@@ -352,16 +361,16 @@ export function enumerateShipActions(state: GameState, idx: PlayerIndex): Action
           for (const key of mapKeys(state.map)) {
             const t = computeMineTargetWithContext(state, idx, key, { tempRange }, sources, range);
             if (t !== null && rem.ore >= t.ore && rem.credits >= t.credits && rem.qic >= t.qic) {
-              push({ hex: key });
+              pushShipAction(out, actionId, shipId, { hex: key });
             }
           }
           for (const a of enumerateGaiaProject(state, idx, { tempRange })) {
-            push({ hex: (a as Extract<Action, { type: 'start-gaia-project' }>).hex });
+            pushShipAction(out, actionId, shipId, { hex: (a as Extract<Action, { type: 'start-gaia-project' }>).hex });
           }
           const precomputed = { sources, baseRange: rangeOf(p) };
           for (const target of state.board.ships) {
             if (exploreTarget(state, idx, target, { tempRange }, precomputed) !== null) {
-              push({ ship: target.id });
+              pushShipAction(out, actionId, shipId, { ship: target.id });
             }
           }
           break;
@@ -378,7 +387,7 @@ export function enumerateShipActions(state: GameState, idx: PlayerIndex): Action
               shipCreditBuild: true,
             }, sources, range);
             if (t !== null && rem.ore >= t.ore && rem.credits >= t.credits && rem.qic >= t.qic) {
-              push({ hex: key });
+              pushShipAction(out, actionId, shipId, { hex: key });
             }
           }
           break;
@@ -395,7 +404,7 @@ export function enumerateShipActions(state: GameState, idx: PlayerIndex): Action
             // 注意 lantids：在对手小行星矿上建附加矿需付矿费（kind='lantids'），
             // 与其它小行星目标（免费）分开按完整成本校验。
             if (t !== null && rem.ore >= t.ore && rem.credits >= t.credits && rem.qic >= t.qic) {
-              push({ hex: key });
+              pushShipAction(out, actionId, shipId, { hex: key });
             }
           }
           break;

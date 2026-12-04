@@ -129,18 +129,21 @@ export function enumerateActions(state: GameState, player: PlayerIndex): Action[
   if (player !== state.currentPlayerIdx || state.passedPlayers.includes(player)) {
     return [];
   }
-  return [
-    ...enumerateFreeActions(state, player),
-    ...enumerateBuildMine(state, player),
-    ...enumerateGaiaProject(state, player),
-    ...enumerateUpgrade(state, player),
-    ...enumerateFormFederation(state, player),
-    ...enumerateResearch(state, player),
-    ...enumerateBoardActions(state, player),
-    ...enumerateSpecialActions(state, player),
-    ...enumerateExploreShip(state, player),
-    ...enumerateShipActions(state, player),
-    ...enumerateInspectArtifact(state, player),
-    ...enumeratePass(state, player),
-  ];
+  const out = enumerateFreeActions(state, player);
+  appendActions(out, enumerateBuildMine(state, player));
+  appendActions(out, enumerateGaiaProject(state, player));
+  appendActions(out, enumerateUpgrade(state, player));
+  appendActions(out, enumerateFormFederation(state, player));
+  appendActions(out, enumerateResearch(state, player));
+  appendActions(out, enumerateBoardActions(state, player));
+  appendActions(out, enumerateSpecialActions(state, player));
+  appendActions(out, enumerateExploreShip(state, player));
+  appendActions(out, enumerateShipActions(state, player));
+  appendActions(out, enumerateInspectArtifact(state, player));
+  appendActions(out, enumeratePass(state, player));
+  return out;
+}
+
+function appendActions(target: Action[], src: readonly Action[]): void {
+  for (let i = 0; i < src.length; i++) target.push(src[i]!);
 }
