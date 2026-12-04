@@ -33,6 +33,7 @@ export { lostPlanetAccess, lostPlanetCandidates, trackAdvanceBlocked } from './a
 export { enumerateUpgrade, upgradeCost } from './actions/upgrade.js';
 export { enumerateFreeActions } from './actions/free.js';
 export { enumerateResearch } from './actions/research.js';
+export { enumeratePass } from './actions/pass.js';
 export { enumerateBoardActions } from './actions/board-actions.js';
 export { enumerateInspectArtifact, enumerateShipActions } from './actions/ships.js';
 

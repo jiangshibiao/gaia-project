@@ -16,6 +16,7 @@ import {
   countUnits,
   createFederationQuote,
   enumerateActions,
+  enumeratePass,
   finalCounts,
   gainPowerTokensToBowl3,
   moveGaiaPowerToBowl,
@@ -284,7 +285,9 @@ function finishRound(
   quote: FedQuote,
 ): number {
   const rootRound = state.round;
-  const passActions = enumerateActions(state, seat).filter(a => a.type === 'pass');
+  const canAct = state.phase === 'action' && state.pending === null && state.turnHold === null &&
+    state.currentPlayerIdx === seat && !state.passedPlayers.includes(seat);
+  const passActions = canAct ? enumeratePass(state, seat) : [];
   if (passActions.length === 0) {
     return roundHorizonValue(projectMyNextRound(state, seat), seat, overrides, cfg, quote);
   }

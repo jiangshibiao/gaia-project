@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  applyAction, createFederationQuote, createRng, enumerateActions, newGame, settleSetupSkips, stableStringify,
+  applyAction, createFederationQuote, createRng, enumerateActions, enumeratePass, newGame, settleSetupSkips, stableStringify,
   type Action, type FactionId, type GameState,
 } from '@gaia/engine';
 import { actorOf } from '@gaia/protocol';
@@ -206,5 +206,28 @@ describe('轮末推进的去重估值与安全护栏', () => {
     const action: Action = await agent.decide({ state, seat: 0, legal });
     expect(legal.some(a => stableStringify(a) === stableStringify(action))).toBe(true);
     expect(() => applyAction(state, action)).not.toThrow();
+  });
+
+  it('enumeratePass 在干净、持闸、待决与已跳过局面下与全量枚举的 pass 子集完全一致', () => {
+    const clean = midRound(3);
+    const passSubset = (s: GameState) => enumerateActions(s, 0).filter(a => a.type === 'pass');
+    expect(enumeratePass(clean, 0)).toEqual(passSubset(clean));
+    expect(enumeratePass(clean, 0).length).toBeGreaterThan(0);
+
+    const held = structuredClone(clean);
+    held.turnHold = 0;
+    expect(passSubset(held)).toEqual([]);
+
+    const pending = structuredClone(clean);
+    pending.pending = { kind: 'charge', queue: [{ player: 0, amount: 1, vpCost: 0 }] };
+    expect(passSubset(pending)).toEqual([]);
+
+    const passed = structuredClone(clean);
+    passed.passedPlayers = [0];
+    expect(passSubset(passed)).toEqual([]);
+
+    const r6 = midRound(6);
+    expect(enumeratePass(r6, 0)).toEqual([{ type: 'pass', booster: null }]);
+    expect(enumeratePass(r6, 0)).toEqual(passSubset(r6));
   });
 });
