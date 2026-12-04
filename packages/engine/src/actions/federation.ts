@@ -1005,8 +1005,13 @@ function federationTopologyKey(state: GameState, idx: PlayerIndex): string {
   for (let i = 0; i < keys.length; i++) {
     const hex = keys[i]!;
     const cell = state.map[hex]!;
+    const planet = cell.planet;
+    if (
+      cell.building?.player !== idx && cell.additionalMine !== idx && planet !== 'empty' &&
+      cell.federations.length === 0 && !(planet === 'lost' && cell.satelliteOf === idx)
+    ) continue;
     const pv = federationPvOf(state, idx, hex);
-    const inFed = cell.federations.includes(idx);
+    const inFed = cell.federations.length !== 0 && cell.federations.includes(idx);
     const placeable = satellitePlaceable(state, hex);
     if (pv === 0 && !inFed && !placeable) continue;
     const coord = packHexKey(hex);
@@ -1016,12 +1021,14 @@ function federationTopologyKey(state: GameState, idx: PlayerIndex): string {
       overflow = true;
       break;
     }
-    const bits = 8 * pv + 4 * Number(inFed) + 2 * Number(placeable) + Number(cell.planet === 'empty');
+    const bits = 8 * pv + 4 * Number(inFed) + 2 * Number(placeable) + Number(planet === 'empty');
     topologyPackBuf[len++] = (q + 15) | ((r + 15) << 5) | (bits << 10);
   }
   let key: string;
   if (!overflow) {
-    key = head + String.fromCharCode(...topologyPackBuf.subarray(0, len));
+    let body = '';
+    for (let i = 0; i < len; i++) body += String.fromCharCode(topologyPackBuf[i]!);
+    key = head + body;
   } else {
     const parts: string[] = [];
     for (const hex of keys) {
@@ -1098,19 +1105,36 @@ export function createFederationQuote() {
     cheapestFederation(state, idx, distances, budget);
 }
 
+// hasZeroSatelliteComponent 非递归，可安全复用模块级暂存集合与数组。
+const zeroCapForbidden = new Set<HexKey>();
+const zeroCapVisited = new Set<HexKey>();
+const zeroCapFedList: HexKey[] = [];
+const zeroCapOwnPlanets: HexKey[] = [];
+const zeroCapOwnPv: number[] = [];
+const zeroCapComp: HexKey[] = [];
+
 /** 非 Ivits 扩建时，0 卫星联邦存在 ⟺ 某个未入邦且不在禁区的连通分量自身 pv ≥ 门槛。 */
 function hasZeroSatelliteComponent(state: GameState, idx: PlayerIndex): boolean {
   const p = state.players[idx]!;
   if (p.faction === 'ivits' && existingFederationHexes(state, idx).size > 0) {
     return federationShapesEntryCached(state, idx).minSatellites === 0;
   }
-  const forbidden = new Set<HexKey>();
-  const ownPlanets: HexKey[] = [];
-  const ownPv: number[] = [];
+  const forbidden = zeroCapForbidden;
+  const visited = zeroCapVisited;
+  const fedList = zeroCapFedList;
+  const ownPlanets = zeroCapOwnPlanets;
+  const ownPv = zeroCapOwnPv;
+  const comp = zeroCapComp;
+  forbidden.clear();
+  visited.clear();
+  fedList.length = 0;
+  ownPlanets.length = 0;
+  ownPv.length = 0;
   for (const key of mapKeys(state.map)) {
     const cell = state.map[key]!;
     if (cell.federations.includes(idx)) {
       forbidden.add(key);
+      fedList.push(key);
       continue;
     }
     const pv = federationPvOf(state, idx, key);
@@ -1120,21 +1144,18 @@ function hasZeroSatelliteComponent(state: GameState, idx: PlayerIndex): boolean 
     }
   }
   if (ownPlanets.length === 0) return false;
-  if (forbidden.size > 0) {
-    for (const h of [...forbidden]) {
-      for (const nb of mapNeighbors(state.map, h)) forbidden.add(nb);
-    }
+  for (const h of fedList) {
+    for (const nb of mapNeighbors(state.map, h)) forbidden.add(nb);
   }
   const threshold = federationThreshold(state, idx, false);
-  const visited = new Set<HexKey>();
-  const comp: HexKey[] = [];
   for (let i = 0; i < ownPlanets.length; i++) {
     const start = ownPlanets[i]!;
     if (forbidden.has(start) || visited.has(start)) continue;
     visited.add(start);
     comp[0] = start;
+    let length = 1;
     let pv = ownPv[i]!;
-    for (let head = 0; head < comp.length; head++) {
+    for (let head = 0; head < length; head++) {
       if (pv >= threshold) return true;
       for (const nb of mapNeighbors(state.map, comp[head]!)) {
         if (forbidden.has(nb) || visited.has(nb)) continue;
@@ -1142,11 +1163,10 @@ function hasZeroSatelliteComponent(state: GameState, idx: PlayerIndex): boolean 
         const pvNb = federationPvOf(state, idx, nb);
         if (pvNb === 0) continue;
         pv += pvNb;
-        comp.push(nb);
+        comp[length++] = nb;
       }
     }
     if (pv >= threshold) return true;
-    comp.length = 0;
   }
   return false;
 }
