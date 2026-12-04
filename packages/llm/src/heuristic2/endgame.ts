@@ -2,7 +2,7 @@ import {
   ADV_TECH_TILES, applyAction, applyGain, BOOSTERS, cashOutVp, createFederationQuote, countUnits, enumerateBuildMine, enumerateResearch,
   federationSatelliteBudget, FEDERATION_TOKENS, gainPowerTokensToBowl3, gainResources, moveGaiaPowerToBowl, powerTokensInCycle, RESEARCH_TRACKS,
   roundPassVp, ROUND_SCORING, SHIP_ACTIONS,
-  TECH_TILES, previewActionCharge, stableStringify, type Action, type BoosterId, type GameState, type PlayerIndex, type ResourceGain,
+  TECH_TILES, previewActionCharge, stableStringify, type Action, type BoosterId, type CountUnit, type GameState, type PlayerIndex, type ResourceGain,
 } from '@gaia/engine';
 import { remainingResearchValue } from './research-budget.js';
 import { afterOwnAction } from './upgrade-chain.js';
@@ -96,8 +96,22 @@ function rescoreOptions(state: GameState, seat: PlayerIndex): { value: number; q
   });
 }
 
+type CountMemo = Map<CountUnit, number>;
+
+/** 仅在单次 closingValue/endgameValue 调用内复用（期间地图不发生任何写入），无跨局面陈旧风险。 */
+function counted(state: GameState, seat: PlayerIndex, unit: CountUnit, memo: CountMemo): number {
+  const hit = memo.get(unit);
+  if (hit !== undefined) return hit;
+  const n = countUnits(state, seat, unit);
+  memo.set(unit, n);
+  return n;
+}
+
 /** 按当前资金和版图估算联邦、研究与船上的计分行动。 */
-export function endgameValue(state: GameState, seat: PlayerIndex, root = state, researchBudget = true, futureMult = 0.7, oreSatelliteMult = 0): number {
+export function endgameValue(
+  state: GameState, seat: PlayerIndex, root = state, researchBudget = true, futureMult = 0.7, oreSatelliteMult = 0,
+  memo: CountMemo = new Map(),
+): number {
   const vp = cashOutVp(state, seat);
   if (state.phase === 'game-over' || state.passedPlayers.includes(seat)) return vp;
   const p = state.players[seat]!;
@@ -134,8 +148,8 @@ export function endgameValue(state: GameState, seat: PlayerIndex, root = state, 
     if (!p.shuttles.some(s => s.ship === shipId) || state.board.shipActionsUsed.includes(shipId + ':' + space)) continue;
     const { effect, cost } = SHIP_ACTIONS[space];
     const qic = cost.qic!;
-    if (effect.kind === 'vp-per-standard-tech-tile') scores.push(effect.base + effect.perTile * countUnits(state, seat, 'standard-tech-tile') - qic / 3);
-    if (effect.kind === 'vp-per-planet-type') scores.push(effect.base + effect.perType * countUnits(state, seat, 'planet-type') - qic / 3);
+    if (effect.kind === 'vp-per-standard-tech-tile') scores.push(effect.base + effect.perTile * counted(state, seat, 'standard-tech-tile', memo) - qic / 3);
+    if (effect.kind === 'vp-per-planet-type') scores.push(effect.base + effect.perType * counted(state, seat, 'planet-type', memo) - qic / 3);
   }
   scores.sort((a, b) => b - a);
   const shipValue = (qic: number) => (qic >= 2 ? scores[0] ?? 0 : 0) + (qic >= 4 ? scores[1] ?? 0 : 0);
@@ -162,7 +176,7 @@ export function endgameValue(state: GameState, seat: PlayerIndex, root = state, 
     const effect = RESEARCH_TRACKS[track].levels[next - 1]!;
     const fedToken = effect.grantsPresetFederationToken ? state.board.terraformingL5Token : null;
     const payoff = (next >= 3 ? 4 : 0) + (effect.once?.vp ?? 0) + researchBonus +
-      (effect.vpPerGaiaPlanet ?? 0) * countUnits(state, seat, 'gaia-planet') +
+      (effect.vpPerGaiaPlanet ?? 0) * counted(state, seat, 'gaia-planet', memo) +
       (fedToken === null ? 0 : FEDERATION_TOKENS[fedToken].vp + roundFed);
     research = Math.max(research, payoff - 4 / 3);
   }
@@ -171,12 +185,12 @@ export function endgameValue(state: GameState, seat: PlayerIndex, root = state, 
 }
 
 /** 尚未 Pass 时，从当前池估计最后一轮的推进片。优先按现有建筑能获得的分数，辅以一次收入。 */
-function projectedBooster(state: GameState, seat: PlayerIndex): BoosterId | null {
+function projectedBooster(state: GameState, seat: PlayerIndex, memo: CountMemo): BoosterId | null {
   let best = state.players[seat]!.booster;
   let bestValue = -Infinity;
   for (const id of state.board.boosters) {
     const { income, passVp } = BOOSTERS[id];
-    const points = passVp === undefined ? 0 : passVp.vp * countUnits(state, seat, passVp.per);
+    const points = passVp === undefined ? 0 : passVp.vp * counted(state, seat, passVp.per, memo);
     const resources = (income.credits ?? 0) + 2 * (income.ore ?? 0) + 3 * (income.qic ?? 0) +
       2 * (income.knowledge ?? 0) + (income.chargePower ?? 0) / 2;
     const value = points + resources / 3;
@@ -222,14 +236,15 @@ function withPrivateResourceActions(state: GameState, seat: PlayerIndex): GameSt
 export function closingValue(
   state: GameState, seat: PlayerIndex, root = state, researchBudget = true, privateActions = false, futureMult = 0.7, oreSatelliteMult = 0,
 ): number {
+  const memo: CountMemo = new Map();
   if (state.round === 6) {
-    return endgameValue(privateActions ? withPrivateResourceActions(state, seat) : state, seat, root, researchBudget, futureMult, oreSatelliteMult);
+    return endgameValue(privateActions ? withPrivateResourceActions(state, seat) : state, seat, root, researchBudget, futureMult, oreSatelliteMult, memo);
   }
   const p = state.players[seat]!;
   const passed = state.passedPlayers.includes(seat);
   const player = {
     ...p, vp: p.vp + (passed ? 0 : roundPassVp(state, seat)),
-    booster: passed ? p.booster : projectedBooster(state, seat), specialUsed: [],
+    booster: passed ? p.booster : projectedBooster(state, seat, memo), specialUsed: [],
     resources: { ...p.resources }, power: { ...p.power }, powerStats: { ...p.powerStats }, gaiaformers: { ...p.gaiaformers },
   };
   const projected: GameState = {
@@ -242,5 +257,5 @@ export function closingValue(
   moveGaiaPowerToBowl(player, player.faction === 'terrans' ? 'bowl2' : 'bowl1');
   player.gaiaformers.available += player.gaiaformers.inGaia;
   player.gaiaformers.inGaia = 0;
-  return endgameValue(privateActions ? withPrivateResourceActions(projected, seat) : projected, seat, root, researchBudget, futureMult, oreSatelliteMult);
+  return endgameValue(privateActions ? withPrivateResourceActions(projected, seat) : projected, seat, root, researchBudget, futureMult, oreSatelliteMult, memo);
 }
