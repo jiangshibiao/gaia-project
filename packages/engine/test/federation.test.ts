@@ -783,4 +783,44 @@ describe('联邦子集合并枚举（3+ 分量）', () => {
     const clone = structuredClone(state);
     expect(quote(clone, 0, Infinity)).toEqual(quote(state, 0, Infinity));
   });
+
+  it('多分量 Steiner 与 >12 分量回退下同态直读、跨克隆拓扑缓存及资源无关性一致', () => {
+    for (const count of [5, 14]) {
+      const state = rig((s) => {
+        clearBuildings(s);
+        const planetKeys = (Object.keys(s.map) as HexKey[]).filter(
+          (k) => s.map[k]!.planet !== 'empty' && s.map[k]!.ship === undefined,
+        );
+        let placed = 0;
+        for (let i = 0; placed < count && i < planetKeys.length * 3; i++) {
+          const key = planetKeys[(i * 17 + 5) % planetKeys.length]!;
+          if (s.map[key]!.building !== undefined) continue;
+          if (placed > 0 && mapNeighbors(s.map, key).some((nb) => s.map[nb]!.building?.player === 0)) continue;
+          s.map[key]!.building = { type: placed % 3 === 0 ? 'ts' : 'mine', player: 0 };
+          placed++;
+        }
+        s.players[0]!.power = { bowl1: 12, bowl2: 0, bowl3: 0, gaia: 0, brainstone: 'none' };
+      });
+      const quote = createFederationQuote();
+      const firstShapes = enumerateFederationShapes(state, 0);
+      const firstQuote = quote(state, 0, Infinity);
+      expect(firstShapes.length).toBeGreaterThan(0);
+      expect(firstQuote).not.toBeNull();
+      expect(firstQuote!.satellites).toBe(Math.min(...firstShapes.map((sh) => sh.satellites.length)));
+
+      // 同一 GameState 第二次查询走 (state, idx) 直读缓存；无关资源变化不改变拓扑结论。
+      state.players[0]!.resources.credits += 3;
+      expect(quote(state, 0, Infinity)).toEqual(firstQuote);
+      expect(enumerateFederationShapes(state, 0)).toEqual(firstShapes);
+
+      // 克隆体无直读缓存，按拓扑键命中并给出完全一致的有序形状与最少卫星数。
+      const clone = structuredClone(state);
+      expect(quote(clone, 0, Infinity)).toEqual(firstQuote);
+      expect(enumerateFederationShapes(clone, 0)).toEqual(firstShapes);
+      for (const sh of firstShapes) {
+        const sats = new Set(sh.satellites);
+        for (const p of sh.planets) expect(sats.has(p)).toBe(false);
+      }
+    }
+  });
 });
