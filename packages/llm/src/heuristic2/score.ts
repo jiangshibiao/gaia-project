@@ -47,6 +47,7 @@ import {
   federationPvOf,
   hexesWithin,
   hexesWithinTwo,
+  mapKeys,
   mapNeighbors,
   minDistanceToAny,
   rangeOf,
@@ -406,7 +407,7 @@ interface OwnComponents {
  */
 const OWN_COMPONENTS_CACHE = new WeakMap<
   GameState,
-  Map<PlayerIndex, { full: OwnComponents; excluded: OwnComponents }>
+  Map<PlayerIndex, { full?: OwnComponents; excluded?: OwnComponents }>
 >();
 
 export function ownComponents(
@@ -421,13 +422,15 @@ export function ownComponents(
   }
   let entry = bySeat.get(seat);
   if (entry === undefined) {
-    entry = {
-      full: computeOwnComponents(state, seat),
-      excluded: computeOwnComponents(state, seat, { excludeFedAdjacent: true }),
-    };
+    entry = {};
     bySeat.set(seat, entry);
   }
-  return opts?.excludeFedAdjacent === true ? entry.excluded : entry.full;
+  if (opts?.excludeFedAdjacent === true) {
+    entry.excluded ??= computeOwnComponents(state, seat, { excludeFedAdjacent: true });
+    return entry.excluded;
+  }
+  entry.full ??= computeOwnComponents(state, seat);
+  return entry.full;
 }
 
 function computeOwnComponents(
@@ -436,14 +439,15 @@ function computeOwnComponents(
   opts?: { excludeFedAdjacent?: boolean },
 ): OwnComponents {
   const ownSet = new Set<HexKey>();
-  for (const [key, hex] of Object.entries(state.map)) {
+  for (const key of mapKeys(state.map)) {
+    const hex = state.map[key]!;
     if (hex.federations.includes(seat)) continue;
     if (hex.building?.player === seat || hex.additionalMine === seat || (hex.planet === 'lost' && hex.satelliteOf === seat)) {
-      ownSet.add(key as HexKey);
+      ownSet.add(key);
     }
   }
   if (opts?.excludeFedAdjacent === true && state.players[seat]!.faction !== 'ivits') {
-    for (const key of [...ownSet]) {
+    for (const key of ownSet) {
       for (const nb of mapNeighbors(state.map, key)) {
         if (state.map[nb]?.federations.includes(seat) === true) {
           ownSet.delete(key);
@@ -454,20 +458,21 @@ function computeOwnComponents(
   }
   const compOf = new Map<HexKey, number>();
   const pvs: number[] = [];
+  const queue: HexKey[] = [];
   for (const start of ownSet) {
     if (compOf.has(start)) continue;
     const id = pvs.length;
     let pv = 0;
-    const queue: HexKey[] = [start];
+    queue[0] = start;
+    let length = 1;
     compOf.set(start, id);
-    while (queue.length > 0) {
-      const cur = queue.shift()!;
-      const hex = state.map[cur]!;
+    for (let head = 0; head < length; head++) {
+      const cur = queue[head]!;
       pv += federationPvOf(state, seat, cur);
       for (const nb of mapNeighbors(state.map, cur)) {
         if (ownSet.has(nb) && !compOf.has(nb)) {
           compOf.set(nb, id);
-          queue.push(nb);
+          queue[length++] = nb;
         }
       }
     }
@@ -632,7 +637,8 @@ function powerRingValue(ctx: EvalCtx, hexKey: HexKey): number {
 
 export function bestPowerRingValue(ctx: EvalCtx): number {
   let best = 0;
-  for (const [key, hex] of Object.entries(ctx.state.map) as [HexKey, (typeof ctx.state.map)[HexKey]][]) {
+  for (const key of mapKeys(ctx.state.map)) {
+    const hex = ctx.state.map[key]!;
     if (hex.building?.player !== ctx.seat || hex.building.type === 'gf' || hex.building.type === 'sp') continue;
     if (hex.planet === 'empty' || hex.powerRing === true) continue;
     best = Math.max(best, powerRingValue(ctx, key));
