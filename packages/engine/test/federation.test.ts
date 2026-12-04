@@ -5,6 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   applyAction,
+  buildingPowerValue,
   createFederationQuote,
   federationSatelliteBudget,
   mapNeighbors,
@@ -858,5 +859,26 @@ describe('联邦子集合并枚举（3+ 分量）', () => {
     expect(quote(singleComp, 0, Infinity)?.satellites).toBe(0);
     expect(quote(singleComp, 0, 0)).toEqual(quote(singleComp, 0, Infinity));
     expect(quote(singleComp, 0)?.satellites).toBe(0);
+  });
+
+  it('buildingPowerValue 的 tech3 加成只作用于未被高级片覆盖的 PI/学院', () => {
+    const state = rig((s) => {
+      s.map = {};
+      const line: HexKey[] = ['0,0', '1,0', '2,0', '3,0', '4,0'];
+      for (const k of line) s.map[k] = { sector: '1', planet: 'terra', deepSpace: false, federations: [] };
+      put(s, '0,0', 'mine');
+      put(s, '1,0', 'ts');
+      put(s, '2,0', 'lab');
+      put(s, '3,0', 'pi');
+      put(s, '4,0', 'ac2');
+      (s as { __pvHexes?: HexKey[] }).__pvHexes = line;
+    });
+    const hexes = (state as unknown as { __pvHexes: HexKey[] }).__pvHexes;
+    const pvs = () => hexes.map((h) => buildingPowerValue(state, 0, state.map[h]!));
+    expect(pvs()).toEqual([1, 2, 2, 3, 3]);
+    state.players[0]!.techTiles.push('tech3');
+    expect(pvs()).toEqual([1, 2, 2, 4, 4]);
+    state.players[0]!.advTechTiles.push({ id: 'advtech1', covers: 'tech3' });
+    expect(pvs()).toEqual([1, 2, 2, 3, 3]);
   });
 });

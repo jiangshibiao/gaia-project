@@ -113,21 +113,27 @@ function isFederationPlanet(state: GameState, idx: PlayerIndex, hexKey: HexKey):
 /** 联邦标记供应中该玩家可拿的 id（gleens 标记仅 gleens 可拿；LF 含已探索船上的金框标记）。 */
 function availableTokenIds(state: GameState, idx: PlayerIndex): FederationTokenId[] {
   const p = state.players[idx]!;
+  const supply = state.board.federationTokens;
   const out: FederationTokenId[] = [];
-  for (const [id, count] of Object.entries(state.board.federationTokens)) {
-    if ((count ?? 0) <= 0) {
+  for (const id in supply) {
+    const tokenId = id as FederationTokenId;
+    if ((supply[tokenId] ?? 0) <= 0) {
       continue;
     }
-    const def = FEDERATION_TOKENS[id as FederationTokenId];
+    const def = FEDERATION_TOKENS[tokenId];
     if (def.gleensOnly === true && p.faction !== 'gleens') {
       continue;
     }
-    out.push(id as FederationTokenId);
+    out.push(tokenId);
   }
   // LF：有穿梭机且仍有标记的船。
   for (const ship of state.board.ships) {
-    if (ship.federationToken !== null && p.shuttles.some((s) => s.ship === ship.id)) {
-      out.push(ship.federationToken);
+    if (ship.federationToken === null) continue;
+    for (const shuttle of p.shuttles) {
+      if (shuttle.ship === ship.id) {
+        out.push(ship.federationToken);
+        break;
+      }
     }
   }
   return out;
@@ -1049,38 +1055,42 @@ function hasZeroSatelliteComponent(state: GameState, idx: PlayerIndex): boolean 
   if (p.faction === 'ivits' && existingFederationHexes(state, idx).size > 0) {
     return federationShapesEntryCached(state, idx).minSatellites === 0;
   }
-  const forbidden = new Set<HexKey>();
-  for (const key of mapKeys(state.map)) {
-    if (state.map[key]!.federations.includes(idx)) {
-      forbidden.add(key);
-      for (const nb of mapNeighbors(state.map, key)) forbidden.add(nb);
-    }
+  const { keys, neighbors, degrees } = federationMapGraph(state.map);
+  const n = keys.length;
+  const blocked = new Uint8Array(n);
+  const seen = new Uint8Array(n);
+  for (let i = 0; i < n; i++) {
+    const cell = state.map[keys[i]!]!;
+    if (!cell.federations.includes(idx)) continue;
+    blocked[i] = 1;
+    const deg = degrees[i]!;
+    for (let j = 0; j < deg; j++) blocked[neighbors[i * 6 + j]!] = 1;
   }
   const threshold = federationThreshold(state, idx, false);
-  const remaining = new Set<HexKey>();
-  for (const key of mapKeys(state.map)) {
-    if (!forbidden.has(key) && !state.map[key]!.federations.includes(idx) && isFederationPlanet(state, idx, key)) {
-      remaining.add(key);
-    }
-  }
-  const queue: HexKey[] = [];
-  while (remaining.size > 0) {
-    const start = remaining.values().next().value!;
-    remaining.delete(start);
-    queue[0] = start;
-    let pv = federationPvOf(state, idx, start);
-    for (let head = 0; head < queue.length; head++) {
+  const queue = new Int32Array(n);
+  for (let i = 0; i < n; i++) {
+    if (blocked[i] === 1 || seen[i] === 1) continue;
+    const pvStart = federationPvOf(state, idx, keys[i]!);
+    if (pvStart === 0) continue;
+    seen[i] = 1;
+    queue[0] = i;
+    let length = 1;
+    let pv = pvStart;
+    for (let head = 0; head < length; head++) {
       if (pv >= threshold) return true;
       const cur = queue[head]!;
-      for (const nb of mapNeighbors(state.map, cur)) {
-        if (!remaining.has(nb)) continue;
-        remaining.delete(nb);
-        pv += federationPvOf(state, idx, nb);
-        queue.push(nb);
+      const deg = degrees[cur]!;
+      for (let j = 0; j < deg; j++) {
+        const nb = neighbors[cur * 6 + j]!;
+        if (blocked[nb] === 1 || seen[nb] === 1) continue;
+        seen[nb] = 1;
+        const pvNb = federationPvOf(state, idx, keys[nb]!);
+        if (pvNb === 0) continue;
+        pv += pvNb;
+        queue[length++] = nb;
       }
     }
     if (pv >= threshold) return true;
-    queue.length = 0;
   }
   return false;
 }

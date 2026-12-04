@@ -22,9 +22,15 @@ export function buildingPowerValue(state: GameState, idx: PlayerIndex, hex: HexS
     return 0;
   }
   const p = state.players[idx]!;
-  const covered = new Set(p.advTechTiles.map((a) => a.covers));
-  if (pv === 3 && p.techTiles.includes('tech3') && !covered.has('tech3')) {
-    pv = 4;
+  if (pv === 3 && p.techTiles.includes('tech3')) {
+    let covered = false;
+    for (const tile of p.advTechTiles) {
+      if (tile.covers === 'tech3') {
+        covered = true;
+        break;
+      }
+    }
+    if (!covered) pv = 4;
   }
   if (p.faction === 'bescods' && p.buildings.pi === 0 && hex.planet === 'titanium') {
     pv += 1;
