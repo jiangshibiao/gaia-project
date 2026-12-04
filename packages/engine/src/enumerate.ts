@@ -29,14 +29,13 @@ import { enumerateIncomeOrder } from './actions/income.js';
 import { enumerateTechTileChoices } from './actions/tech.js';
 import { FREE_CONVERSIONS } from './data/prices.js';
 
+const GAIA_PHASE_CONVERSION_DEFS = Object.values(FREE_CONVERSIONS).filter(def => def.gaiaPhaseOnly === true);
+
 /** terrans 盖亚阶段兑换（pending terrans-gaia 期间可用）。 */
 function terransGaiaConversions(state: GameState, player: PlayerIndex): Action[] {
   const p = state.players[player]!;
   const out: Action[] = [];
-  for (const def of Object.values(FREE_CONVERSIONS)) {
-    if (def.gaiaPhaseOnly !== true) {
-      continue;
-    }
+  for (const def of GAIA_PHASE_CONVERSION_DEFS) {
     if (p.power.gaia >= (def.cost.gaiaPower ?? 0)) {
       out.push({ type: 'free-conversion', conversion: def.id as FreeConversionId });
     }

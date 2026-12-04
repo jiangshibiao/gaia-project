@@ -38,11 +38,13 @@ function canAffordConversion(p: PlayerState, def: FreeConversionDef): boolean {
   return true;
 }
 
+const FREE_CONVERSION_DEFS = Object.values(FREE_CONVERSIONS);
+
 /** 枚举当前玩家可用的免费行动（能负担的 conversion 全集 + burn）。 */
 export function enumerateFreeActions(state: GameState, idx: PlayerIndex): Action[] {
   const p = state.players[idx]!;
   const out: Action[] = [];
-  for (const def of Object.values(FREE_CONVERSIONS)) {
+  for (const def of FREE_CONVERSION_DEFS) {
     if (def.faction !== null && def.faction !== p.faction) {
       continue;
     }

@@ -1152,14 +1152,16 @@ export function enumerateFormFederation(state: GameState, idx: PlayerIndex): Act
     return [];
   }
   const out: Action[] = [];
-  for (const shape of enumerateFederationShapes(state, idx)) {
+  for (const shape of federationShapesCached(state, idx)) {
     // 卫星费用：Ivits 付 1q/颗；其余弃 1 power token/颗。
     if (budget < shape.satellites.length) continue;
+    const hexes = [...shape.planets].sort();
+    const satellites = [...shape.satellites].sort();
     for (const token of tokens) {
       out.push({
         type: 'form-federation',
-        hexes: [...shape.planets].sort(),
-        satellites: [...shape.satellites].sort(),
+        hexes: hexes.slice(),
+        satellites: satellites.slice(),
         token,
       });
     }
