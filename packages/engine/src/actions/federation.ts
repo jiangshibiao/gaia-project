@@ -1070,6 +1070,9 @@ export function createFederationQuote() {
     cheapestFederation(state, idx, distances, budget);
 }
 
+// hasZeroSatelliteComponent 非递归，可安全复用按容量增长的模块级时间戳暂存数组，免去每次分配与清零。
+let zeroCapScratch = { blocked: new Uint32Array(0), seen: new Uint32Array(0), queue: new Int32Array(0), stamp: 0 };
+
 /** 非 Ivits 扩建时，0 卫星联邦存在 ⟺ 某个未入邦且不在禁区的连通分量自身 pv ≥ 门槛。 */
 function hasZeroSatelliteComponent(state: GameState, idx: PlayerIndex): boolean {
   const p = state.players[idx]!;
@@ -1078,22 +1081,24 @@ function hasZeroSatelliteComponent(state: GameState, idx: PlayerIndex): boolean 
   }
   const { keys, neighbors, degrees } = federationMapGraph(state.map);
   const n = keys.length;
-  const blocked = new Uint8Array(n);
-  const seen = new Uint8Array(n);
+  if (zeroCapScratch.queue.length < n) {
+    zeroCapScratch = { blocked: new Uint32Array(n), seen: new Uint32Array(n), queue: new Int32Array(n), stamp: 0 };
+  }
+  const { blocked, seen, queue } = zeroCapScratch;
+  const stamp = ++zeroCapScratch.stamp;
   for (let i = 0; i < n; i++) {
     const cell = state.map[keys[i]!]!;
     if (!cell.federations.includes(idx)) continue;
-    blocked[i] = 1;
+    blocked[i] = stamp;
     const deg = degrees[i]!;
-    for (let j = 0; j < deg; j++) blocked[neighbors[i * 6 + j]!] = 1;
+    for (let j = 0; j < deg; j++) blocked[neighbors[i * 6 + j]!] = stamp;
   }
   const threshold = federationThreshold(state, idx, false);
-  const queue = new Int32Array(n);
   for (let i = 0; i < n; i++) {
-    if (blocked[i] === 1 || seen[i] === 1) continue;
+    if (blocked[i] === stamp || seen[i] === stamp) continue;
     const pvStart = federationPvOf(state, idx, keys[i]!);
     if (pvStart === 0) continue;
-    seen[i] = 1;
+    seen[i] = stamp;
     queue[0] = i;
     let length = 1;
     let pv = pvStart;
@@ -1103,8 +1108,8 @@ function hasZeroSatelliteComponent(state: GameState, idx: PlayerIndex): boolean 
       const deg = degrees[cur]!;
       for (let j = 0; j < deg; j++) {
         const nb = neighbors[cur * 6 + j]!;
-        if (blocked[nb] === 1 || seen[nb] === 1) continue;
-        seen[nb] = 1;
+        if (blocked[nb] === stamp || seen[nb] === stamp) continue;
+        seen[nb] = stamp;
         const pvNb = federationPvOf(state, idx, keys[nb]!);
         if (pvNb === 0) continue;
         pv += pvNb;
