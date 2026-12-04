@@ -28,7 +28,7 @@
  */
 import { IllegalActionError } from '../errors.js';
 import type { Action, FederationTokenId, FreeMineOptions, GameState, PlayerIndex, PowerAreaAmounts } from '../types.js';
-import { parseHexKey, type HexKey } from '../hex.js';
+import { packHexKey, type HexKey } from '../hex.js';
 import { mapKeys, mapNeighbors } from '../map.js';
 import { FEDERATION_TOKENS } from '../data/federations.js';
 import { FEDERATION_MIN_POWER, SATELLITES_PER_PLAYER } from '../data/prices.js';
@@ -329,8 +329,6 @@ interface FederationMapGraph {
   index: Map<HexKey, number>;
   neighbors: Int32Array;
   degrees: Uint8Array;
-  /** 所有坐标均在 [-15,16] 时预存 (q+15)|((r+15)<<5)，否则为 null（拓扑键回退字符串）。 */
-  coordBase: Int32Array | null;
 }
 
 const federationGraphByMap = new WeakMap<GameState['map'], FederationMapGraph>();
@@ -343,21 +341,12 @@ function federationMapGraph(map: GameState['map']): FederationMapGraph {
   const index = new Map<HexKey, number>(keys.map((key, i) => [key, i]));
   const neighbors = new Int32Array(keys.length * 6);
   const degrees = new Uint8Array(keys.length);
-  let coordBase: Int32Array | null = new Int32Array(keys.length);
   for (let i = 0; i < keys.length; i++) {
     const nb = mapNeighbors(map, keys[i]!);
     degrees[i] = nb.length;
     for (let j = 0; j < nb.length; j++) neighbors[i * 6 + j] = index.get(nb[j]!)!;
-    if (coordBase !== null) {
-      const { q, r } = parseHexKey(keys[i]!);
-      if (Number.isInteger(q) && Number.isInteger(r) && q >= -15 && q <= 16 && r >= -15 && r <= 16) {
-        coordBase[i] = (q + 15) | ((r + 15) << 5);
-      } else {
-        coordBase = null;
-      }
-    }
   }
-  graph = { keys, index, neighbors, degrees, coordBase };
+  graph = { keys, index, neighbors, degrees };
   federationGraphByMap.set(map, graph);
   return graph;
 }
@@ -730,13 +719,13 @@ function computeFederationShapes(state: GameState, idx: PlayerIndex): Federation
   // 相邻约束的禁格：已有联邦格 + 其邻格（Ivits 扩展模式豁免——必须连入已有联邦）。
   const forbidden = new Set<HexKey>();
   if (!ivitsExtending) {
-    const { keys, neighbors, degrees } = federationMapGraph(state.map);
-    for (let i = 0; i < keys.length; i++) {
-      const key = keys[i]!;
-      if (!state.map[key]!.federations.includes(idx)) continue;
-      forbidden.add(key);
-      const deg = degrees[i]!;
-      for (let j = 0; j < deg; j++) forbidden.add(keys[neighbors[i * 6 + j]!]!);
+    for (const key of mapKeys(state.map)) {
+      if (state.map[key]!.federations.includes(idx)) forbidden.add(key);
+    }
+    if (forbidden.size > 0) {
+      for (const h of [...forbidden]) {
+        for (const nb of mapNeighbors(state.map, h)) forbidden.add(nb);
+      }
     }
   }
 
@@ -1009,28 +998,29 @@ function federationTopologyKey(state: GameState, idx: PlayerIndex): string {
   const p = state.players[idx]!;
   const extending = p.faction === 'ivits' && existingFederationHexes(state, idx).size > 0;
   const head = `${state.config.federationRoutes ?? 'legacy'}|${state.config.ivitsFederationRules ?? 'legacy'}|${p.faction}|${federationThreshold(state, idx, extending)}|${extending}|`;
-  const graph = federationMapGraph(state.map);
-  const { keys, coordBase } = graph;
+  const keys = mapKeys(state.map);
   if (topologyPackBuf.length < keys.length) topologyPackBuf = new Uint16Array(keys.length);
   let len = 0;
   let overflow = false;
-  if (coordBase !== null) {
-    for (let i = 0; i < keys.length; i++) {
-      const cell = state.map[keys[i]!]!;
-      const pv = federationPvOf(state, idx, keys[i]!);
-      const inFed = cell.federations.includes(idx);
-      const placeable = satellitePlaceable(state, keys[i]!);
-      if (pv === 0 && !inFed && !placeable) continue;
-      if (pv > 7) {
-        overflow = true;
-        break;
-      }
-      const bits = 8 * pv + 4 * Number(inFed) + 2 * Number(placeable) + Number(cell.planet === 'empty');
-      topologyPackBuf[len++] = coordBase[i]! | (bits << 10);
+  for (let i = 0; i < keys.length; i++) {
+    const hex = keys[i]!;
+    const cell = state.map[hex]!;
+    const pv = federationPvOf(state, idx, hex);
+    const inFed = cell.federations.includes(idx);
+    const placeable = satellitePlaceable(state, hex);
+    if (pv === 0 && !inFed && !placeable) continue;
+    const coord = packHexKey(hex);
+    const q = (coord >> 16) - 512;
+    const r = (coord & 0xffff) - 512;
+    if (pv > 7 || !(q >= -15 && q <= 16 && r >= -15 && r <= 16)) {
+      overflow = true;
+      break;
     }
+    const bits = 8 * pv + 4 * Number(inFed) + 2 * Number(placeable) + Number(cell.planet === 'empty');
+    topologyPackBuf[len++] = (q + 15) | ((r + 15) << 5) | (bits << 10);
   }
   let key: string;
-  if (coordBase !== null && !overflow) {
+  if (!overflow) {
     key = head + String.fromCharCode(...topologyPackBuf.subarray(0, len));
   } else {
     const parts: string[] = [];
@@ -1108,53 +1098,55 @@ export function createFederationQuote() {
     cheapestFederation(state, idx, distances, budget);
 }
 
-// hasZeroSatelliteComponent 非递归，可安全复用按容量增长的模块级时间戳暂存数组，免去每次分配与清零。
-let zeroCapScratch = { blocked: new Uint32Array(0), seen: new Uint32Array(0), queue: new Int32Array(0), stamp: 0 };
-
 /** 非 Ivits 扩建时，0 卫星联邦存在 ⟺ 某个未入邦且不在禁区的连通分量自身 pv ≥ 门槛。 */
 function hasZeroSatelliteComponent(state: GameState, idx: PlayerIndex): boolean {
   const p = state.players[idx]!;
   if (p.faction === 'ivits' && existingFederationHexes(state, idx).size > 0) {
     return federationShapesEntryCached(state, idx).minSatellites === 0;
   }
-  const { keys, neighbors, degrees } = federationMapGraph(state.map);
-  const n = keys.length;
-  if (zeroCapScratch.queue.length < n) {
-    zeroCapScratch = { blocked: new Uint32Array(n), seen: new Uint32Array(n), queue: new Int32Array(n), stamp: 0 };
+  const forbidden = new Set<HexKey>();
+  const ownPlanets: HexKey[] = [];
+  const ownPv: number[] = [];
+  for (const key of mapKeys(state.map)) {
+    const cell = state.map[key]!;
+    if (cell.federations.includes(idx)) {
+      forbidden.add(key);
+      continue;
+    }
+    const pv = federationPvOf(state, idx, key);
+    if (pv > 0) {
+      ownPlanets.push(key);
+      ownPv.push(pv);
+    }
   }
-  const { blocked, seen, queue } = zeroCapScratch;
-  const stamp = ++zeroCapScratch.stamp;
-  for (let i = 0; i < n; i++) {
-    const cell = state.map[keys[i]!]!;
-    if (!cell.federations.includes(idx)) continue;
-    blocked[i] = stamp;
-    const deg = degrees[i]!;
-    for (let j = 0; j < deg; j++) blocked[neighbors[i * 6 + j]!] = stamp;
+  if (ownPlanets.length === 0) return false;
+  if (forbidden.size > 0) {
+    for (const h of [...forbidden]) {
+      for (const nb of mapNeighbors(state.map, h)) forbidden.add(nb);
+    }
   }
   const threshold = federationThreshold(state, idx, false);
-  for (let i = 0; i < n; i++) {
-    if (blocked[i] === stamp || seen[i] === stamp) continue;
-    const pvStart = federationPvOf(state, idx, keys[i]!);
-    if (pvStart === 0) continue;
-    seen[i] = stamp;
-    queue[0] = i;
-    let length = 1;
-    let pv = pvStart;
-    for (let head = 0; head < length; head++) {
+  const visited = new Set<HexKey>();
+  const comp: HexKey[] = [];
+  for (let i = 0; i < ownPlanets.length; i++) {
+    const start = ownPlanets[i]!;
+    if (forbidden.has(start) || visited.has(start)) continue;
+    visited.add(start);
+    comp[0] = start;
+    let pv = ownPv[i]!;
+    for (let head = 0; head < comp.length; head++) {
       if (pv >= threshold) return true;
-      const cur = queue[head]!;
-      const deg = degrees[cur]!;
-      for (let j = 0; j < deg; j++) {
-        const nb = neighbors[cur * 6 + j]!;
-        if (blocked[nb] === stamp || seen[nb] === stamp) continue;
-        seen[nb] = stamp;
-        const pvNb = federationPvOf(state, idx, keys[nb]!);
+      for (const nb of mapNeighbors(state.map, comp[head]!)) {
+        if (forbidden.has(nb) || visited.has(nb)) continue;
+        visited.add(nb);
+        const pvNb = federationPvOf(state, idx, nb);
         if (pvNb === 0) continue;
         pv += pvNb;
-        queue[length++] = nb;
+        comp.push(nb);
       }
     }
     if (pv >= threshold) return true;
+    comp.length = 0;
   }
   return false;
 }
