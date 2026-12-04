@@ -4,9 +4,11 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
+  ADV_TECH_TILES,
   applyAction,
   BOOSTERS,
   cashOutVp,
+  countUnits,
   enumerateActions,
   FACTIONS,
   FINAL_RANK_VP,
@@ -353,6 +355,58 @@ describe('finalCounts 单次扫图批量终局计数', () => {
     state.map[h2!]!.building = { type: 'mine', player: 0 };
     delete state.map[h3!]!.additionalMine;
     assertAllMatch();
+  });
+
+  it('roundPassVp 多片单遍扫描与逐项 countUnits 求和逐值一致（含附加矿、失落星、圣器矿、深空与盖亚星）', () => {
+    const state = actionPhase({ playerCount: 4, seed: 42, factions: ['lantids', 'terrans', 'xenos', 'itars'], lostFleet: true });
+    for (const cell of Object.values(state.map)) {
+      delete cell.building;
+      delete cell.additionalMine;
+    }
+    const keys = Object.keys(state.map) as HexKey[];
+    const put = (pred: (k: HexKey) => boolean, patch: Partial<GameState['map'][HexKey]>) => {
+      const k = keys.find(pred)!;
+      state.map[k] = { ...state.map[k]!, ...patch };
+    };
+    put(k => !state.map[k]!.deepSpace, { planet: 'terra', building: { type: 'mine', player: 0 } });
+    put(k => state.map[k]!.building === undefined && !state.map[k]!.deepSpace, { planet: 'terra', building: { type: 'mine', player: 0 } });
+    put(k => state.map[k]!.building === undefined && !state.map[k]!.deepSpace, { planet: 'desert', building: { type: 'ts', player: 1 }, additionalMine: 0 });
+    put(k => state.map[k]!.building === undefined && !state.map[k]!.deepSpace, { planet: 'swamp', building: { type: 'ts', player: 0 } });
+    put(k => state.map[k]!.building === undefined && !state.map[k]!.deepSpace, { planet: 'oxide', building: { type: 'lab', player: 0 } });
+    put(k => state.map[k]!.building === undefined && !state.map[k]!.deepSpace, { planet: 'ice', building: { type: 'pi', player: 0 } });
+    put(k => state.map[k]!.building === undefined && !state.map[k]!.deepSpace, { planet: 'titanium', building: { type: 'ac1', player: 0 } });
+    put(k => state.map[k]!.building === undefined && !state.map[k]!.deepSpace, { planet: 'gaia', building: { type: 'mine', player: 0 } });
+    put(k => state.map[k]!.building === undefined && !state.map[k]!.deepSpace, { planet: 'gaia', building: { type: 'mine', player: 1 }, additionalMine: 0 });
+    put(k => state.map[k]!.deepSpace && state.map[k]!.building === undefined, { planet: 'asteroid', building: { type: 'mine', player: 0 } });
+    put(k => state.map[k]!.building === undefined && !state.map[k]!.deepSpace, { planet: 'lost', satelliteOf: 0 });
+    const p = state.players[0]!;
+    p.lostPlanetPlaced = true;
+    p.artifacts = [{ id: 'art-asteroid' }, { id: 'art-proto' }];
+    p.federationTokens = [{ id: 'fed1', flipped: false }];
+    p.advTechTiles = [
+      { id: 'advtech5', covers: 'tech1' },
+      { id: 'advtechlf3', covers: 'tech2' },
+      { id: 'advtechlf4', covers: 'tech3' },
+      { id: 'advtech1', covers: 'tech4' },
+    ];
+    const naive = (s: GameState): number => {
+      const pl = s.players[0]!;
+      const b = pl.booster === null ? undefined : BOOSTERS[pl.booster].passVp;
+      let vp = b === undefined ? 0 : countUnits(s, 0, b.per) * b.vp;
+      for (const tile of pl.advTechTiles) {
+        const e = ADV_TECH_TILES[tile.id].effect;
+        if (e.kind === 'pass' && e.per !== undefined) vp += countUnits(s, 0, e.per) * (e.perGain?.vp ?? 0);
+      }
+      return vp;
+    };
+    expect(naive(state)).toBeGreaterThan(0);
+    for (const def of Object.values(BOOSTERS)) {
+      p.booster = def.id;
+      expect(roundPassVp(state, 0)).toBe(naive(state));
+    }
+    p.advTechTiles = [];
+    p.booster = 'booster6';
+    expect(roundPassVp(state, 0)).toBe(naive(state));
   });
 
   it('cashOutVp 与原全量排名公式逐值一致（全部终局条件、2 人中立位、并列、零计数与原地换板）', () => {

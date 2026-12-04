@@ -106,6 +106,67 @@ function popcount32(x: number): number {
   return (((x + (x >>> 4)) & 0x0f0f0f0f) * 0x01010101) >>> 24;
 }
 
+const enum PassUnitBit {
+  Mine = 1,
+  Ts = 2,
+  Lab = 4,
+  PiAcademy = 8,
+  Gaia = 16,
+  Sector = 32,
+  Deep = 64,
+  Asteroid = 128,
+}
+
+function passUnitBit(unit: CountUnit): number {
+  switch (unit) {
+    case 'mine': return PassUnitBit.Mine;
+    case 'ts': return PassUnitBit.Ts;
+    case 'lab': return PassUnitBit.Lab;
+    case 'pi-academy': return PassUnitBit.PiAcademy;
+    case 'gaia-planet': return PassUnitBit.Gaia;
+    case 'sector': return PassUnitBit.Sector;
+    case 'deep-space-sector': return PassUnitBit.Deep;
+    case 'asteroid': return PassUnitBit.Asteroid;
+    default: return 0;
+  }
+}
+
+function passMapCounts(state: GameState, seat: PlayerIndex, mask: number): Record<string, number> {
+  const p = state.players[seat]!;
+  const bits = (mask & (PassUnitBit.Sector | PassUnitBit.Deep)) !== 0 ? sectorBitsOf(state.map) : null;
+  let mine = 0, ts = 0, lab = 0, piAcademy = 0, gaia = 0, asteroid = 0, spaceMask = 0, deepMask = 0;
+  for (const key of mapKeys(state.map)) {
+    const hex = state.map[key]!;
+    const b = hex.building;
+    if ((mask & PassUnitBit.Mine) !== 0 && (hex.additionalMine === seat || (b !== undefined && b.player === seat && b.type === 'mine'))) mine++;
+    if (b !== undefined && b.player === seat) {
+      if ((mask & PassUnitBit.Ts) !== 0 && b.type === 'ts') ts++;
+      if ((mask & PassUnitBit.Lab) !== 0 && b.type === 'lab') lab++;
+      if ((mask & PassUnitBit.PiAcademy) !== 0 && (b.type === 'pi' || b.type === 'ac1' || b.type === 'ac2')) piAcademy++;
+      if ((mask & PassUnitBit.Gaia) !== 0 && hex.planet === 'gaia') gaia++;
+      if ((mask & PassUnitBit.Asteroid) !== 0 && hex.planet === 'asteroid') asteroid++;
+    }
+    if (bits !== null && hex.sector !== 'interspace' && isColonizedBy(hex, seat)) {
+      const bit = bits.get(hex.sector);
+      if (bit !== undefined) {
+        if (hex.deepSpace) deepMask |= 1 << bit;
+        else spaceMask |= 1 << bit;
+      }
+    }
+  }
+  if ((mask & PassUnitBit.Mine) !== 0) {
+    if (p.lostPlanetPlaced) mine++;
+    for (const a of p.artifacts) if (a.id === 'art-asteroid' || a.id === 'art-proto') mine++;
+  }
+  if ((mask & PassUnitBit.Asteroid) !== 0) {
+    for (const a of p.artifacts) if (a.id === 'art-asteroid') asteroid++;
+  }
+  return {
+    mine, ts, lab, 'pi-academy': piAcademy, 'gaia-planet': gaia,
+    sector: popcount32(spaceMask), 'deep-space-sector': popcount32(deepMask), asteroid,
+  };
+}
+
 /** 已殖民的深空扇区数（Lost Planet 所在深空扇区也算）。 */
 function colonizedDeepSpaceSectors(state: GameState, idx: PlayerIndex): number {
   const bits = sectorBitsOf(state.map);
@@ -275,9 +336,9 @@ export function finalCounts(state: GameState, conditions: readonly FinalConditio
   const asteroid = new Int32Array(n);
   const spaceMask = new Int32Array(n);
   const deepMask = new Int32Array(n);
-  const piHex: (HexKey | null)[] = new Array<HexKey | null>(n).fill(null);
-  const ac1Hex: (HexKey | null)[] = new Array<HexKey | null>(n).fill(null);
-  const ac2Hex: (HexKey | null)[] = new Array<HexKey | null>(n).fill(null);
+  const piHex: (HexKey | null)[] | null = needDist ? new Array<HexKey | null>(n).fill(null) : null;
+  const ac1Hex: (HexKey | null)[] | null = needDist ? new Array<HexKey | null>(n).fill(null) : null;
+  const ac2Hex: (HexKey | null)[] | null = needDist ? new Array<HexKey | null>(n).fill(null) : null;
   const bits = needSpace || needDeep ? sectorBitsOf(state.map) : null;
 
   for (const key of mapKeys(state.map)) {
@@ -285,7 +346,7 @@ export function finalCounts(state: GameState, conditions: readonly FinalConditio
     const b = hex.building;
     if (needGaia && hex.planet === 'gaia' && b !== undefined) gaia[b.player]!++;
     if (needAsteroid && hex.planet === 'asteroid' && b !== undefined) asteroid[b.player]!++;
-    if (needDist && b !== undefined) {
+    if (piHex !== null && ac1Hex !== null && ac2Hex !== null && b !== undefined) {
       if (b.type === 'pi') piHex[b.player] = key;
       else if (b.type === 'ac1') ac1Hex[b.player] = key;
       else if (b.type === 'ac2') ac2Hex[b.player] = key;
@@ -298,16 +359,9 @@ export function finalCounts(state: GameState, conditions: readonly FinalConditio
       if (bOwner !== undefined) structure[bOwner]!++;
     }
     const bit = bits !== null && hex.sector !== 'interspace' ? bits.get(hex.sector) : undefined;
-    const creditOwner = (owner: PlayerIndex): void => {
-      if (needFed && hex.federations.includes(owner)) structureFed[owner]!++;
-      if (bit !== undefined) {
-        if (hex.deepSpace) deepMask[owner]! |= 1 << bit;
-        else spaceMask[owner]! |= 1 << bit;
-      }
-    };
-    if (addMine !== undefined) creditOwner(addMine);
-    if (bOwner !== undefined) creditOwner(bOwner);
-    if (lostOwner !== undefined) creditOwner(lostOwner);
+    if (addMine !== undefined) creditFinalOwner(hex, bit, needFed, structureFed, spaceMask, deepMask, addMine);
+    if (bOwner !== undefined) creditFinalOwner(hex, bit, needFed, structureFed, spaceMask, deepMask, bOwner);
+    if (lostOwner !== undefined) creditFinalOwner(hex, bit, needFed, structureFed, spaceMask, deepMask, lostOwner);
   }
 
   return state.players.map((p, i) => conditions.map((cond) => {
@@ -325,9 +379,9 @@ export function finalCounts(state: GameState, conditions: readonly FinalConditio
       }
       case 'deep-space': return popcount32(deepMask[i]!);
       case 'pi-academy-distance': {
-        const pi = piHex[i];
-        const ac1 = ac1Hex[i];
-        const ac2 = ac2Hex[i];
+        const pi = piHex?.[i];
+        const ac1 = ac1Hex?.[i];
+        const ac2 = ac2Hex?.[i];
         if (pi === null || pi === undefined || (ac1 === null || ac1 === undefined) && (ac2 === null || ac2 === undefined)) return 0;
         const origin = parseHexKey(pi);
         let best = 0;
@@ -339,16 +393,54 @@ export function finalCounts(state: GameState, conditions: readonly FinalConditio
   }));
 }
 
+function creditFinalOwner(
+  hex: HexState,
+  bit: number | undefined,
+  needFed: boolean,
+  structureFed: Int32Array,
+  spaceMask: Int32Array,
+  deepMask: Int32Array,
+  owner: PlayerIndex,
+): void {
+  if (needFed && hex.federations.includes(owner)) structureFed[owner]!++;
+  if (bit !== undefined) {
+    if (hex.deepSpace) deepMask[owner]! |= 1 << bit;
+    else spaceMask[owner]! |= 1 << bit;
+  }
+}
+
 /** 玩家此刻 Pass 可以结算的推进片与高级科技板分数。 */
 export function roundPassVp(state: GameState, seat: PlayerIndex): number {
   const p = state.players[seat]!;
   const booster = p.booster === null ? undefined : BOOSTERS[p.booster].passVp;
-  let vp = booster === undefined ? 0 : countUnits(state, seat, booster.per) * booster.vp;
+  const terms: { per: CountUnit; vp: number }[] = [];
+  let mask = 0;
+  let mapTerms = 0;
+  if (booster !== undefined) {
+    terms.push({ per: booster.per, vp: booster.vp });
+    const bit = passUnitBit(booster.per);
+    if (bit !== 0 && (mask & bit) === 0) mapTerms++;
+    mask |= bit;
+  }
   for (const tile of p.advTechTiles) {
     const effect = ADV_TECH_TILES[tile.id].effect;
     if (effect.kind === 'pass' && effect.per !== undefined) {
-      vp += countUnits(state, seat, effect.per) * (effect.perGain?.vp ?? 0);
+      terms.push({ per: effect.per, vp: effect.perGain?.vp ?? 0 });
+      const bit = passUnitBit(effect.per);
+      if (bit !== 0 && (mask & bit) === 0) mapTerms++;
+      mask |= bit;
     }
+  }
+  if (mapTerms <= 1) {
+    let vp = 0;
+    for (const term of terms) vp += countUnits(state, seat, term.per) * term.vp;
+    return vp;
+  }
+  const counts = passMapCounts(state, seat, mask);
+  let vp = 0;
+  for (const term of terms) {
+    const n = passUnitBit(term.per) !== 0 ? counts[term.per]! : countUnits(state, seat, term.per);
+    vp += n * term.vp;
   }
   return vp;
 }
