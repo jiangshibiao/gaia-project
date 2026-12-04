@@ -1,6 +1,6 @@
 import {
   applyAction, BUILDING_COST, enumerateActions, enumerateFreeActions, enumerateShipActions, enumerateUpgrade,
-  SHIP_ACTIONS, upgradeCost, type Action, type FreeConversionId, type GameState, type HexKey, type PlayerIndex,
+  mapKeys, SHIP_ACTIONS, upgradeCost, type Action, type FreeConversionId, type GameState, type HexKey, type PlayerIndex,
 } from '@gaia/engine';
 import { afterOwnAction } from './upgrade-chain.js';
 
@@ -78,9 +78,10 @@ function instituteBills(state: GameState, seat: PlayerIndex): InstituteBill[] {
   const pi = BUILDING_COST.pi;
   if (p.buildings.ts < 4) return [{ ...pi, power: 0 }];
   let cheapest: { ore: number; credits: number } | undefined;
-  for (const [hex, cell] of Object.entries(state.map)) {
+  for (const hex of mapKeys(state.map)) {
+    const cell = state.map[hex]!;
     if (cell.building?.player !== seat || cell.building.type !== 'mine') continue;
-    const cost = upgradeCost(state, seat, hex as HexKey, 'ts');
+    const cost = upgradeCost(state, seat, hex, 'ts');
     if (!cheapest || cost.credits < cheapest.credits) cheapest = cost;
   }
   if (!cheapest) return [];

@@ -5,6 +5,7 @@ import {
   ROUND_SCORING,
   UPGRADE_CHAIN,
   UPGRADE_CHAIN_BESCODS,
+  mapKeys,
   stableStringify,
   upgradeCost,
   type Action,
@@ -70,10 +71,10 @@ type UpgradeBuilding = 'ts' | 'lab' | 'pi' | 'ac1' | 'ac2';
 function cheapestUpgradeCost(state: GameState, seat: PlayerIndex, to: UpgradeBuilding): { ore: number; credits: number } {
   const chain = state.players[seat]!.faction === 'bescods' ? UPGRADE_CHAIN_BESCODS : UPGRADE_CHAIN;
   let best: { ore: number; credits: number } | null = null;
-  for (const [hex, cell] of Object.entries(state.map)) {
-    const building = cell.building;
+  for (const hex of mapKeys(state.map)) {
+    const building = state.map[hex]!.building;
     if (building?.player !== seat || !chain[building.type].includes(to)) continue;
-    const cost = upgradeCost(state, seat, hex as Parameters<typeof upgradeCost>[2], to);
+    const cost = upgradeCost(state, seat, hex, to);
     if (best === null || cost.credits < best.credits || (cost.credits === best.credits && cost.ore < best.ore)) best = cost;
   }
   return best ?? (to === 'ac1' || to === 'ac2' ? BUILDING_COST.academy : BUILDING_COST[to]);
