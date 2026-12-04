@@ -405,6 +405,27 @@ function satelliteConnector(state: GameState, forbidden: Set<HexKey>): (planets:
     let treeCount = 1;
     let reachable = true;
     while (remainingCount > 0) {
+      // 若存在与树直接相邻的待接星球，原 BFS 必先命中字典序首个 (树节点, 邻格) 且仅把该格入树，无需写队列。
+      let adjacentHit = -1;
+      for (let t = 0; t < treeCount && adjacentHit === -1; t++) {
+        const cur = treeList[t]!;
+        const base = cur * 6;
+        const deg = degrees[cur]!;
+        for (let j = 0; j < deg; j++) {
+          const next = neighbors[base + j]!;
+          if (isRemaining[next] === 1) {
+            adjacentHit = next;
+            break;
+          }
+        }
+      }
+      if (adjacentHit !== -1) {
+        inTree[adjacentHit] = treeStamp;
+        treeList[treeCount++] = adjacentHit;
+        isRemaining[adjacentHit] = 0;
+        remainingCount--;
+        continue;
+      }
       generation++;
       let length = 0;
       for (let t = 0; t < treeCount; t++) {
