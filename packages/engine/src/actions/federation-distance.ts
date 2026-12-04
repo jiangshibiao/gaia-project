@@ -24,16 +24,32 @@ export function federationRouteValidator(
     const group = owner.get(keys[n]!);
     return group === undefined ? [] : [group];
   }));
-  const infinity = keys.length + 1;
-  const cache = new Map<string, Uint16Array>();
+  const vertexCount = keys.length;
+  const infinity = vertexCount + 1;
+  const useBitmask = groups.length <= 30;
+  const bitCache = new Map<number, Uint16Array>();
+  const strCache = new Map<string, Uint16Array>();
+  // 每点出队首次即达最短路，总松弛不超过有向边数 6V；前推最多 6V、后推最多 V + 6V，预留足额偏移。
+  // 递归调用在自身 BFS 前已结束，可共享缓冲区。
+  const dequeBase = vertexCount * 6 + 4;
+  const deque = new Int32Array(vertexCount * 13 + 8);
+  const countScratch = new Uint32Array(vertexCount + 2);
 
   // Minimum node cost of a connected tree spanning the specified terminal groups and vertex v.
   // Join two smaller trees at v (pay for v once), then extend their common stem by shortest paths.
   function distances(set: number[]): Uint16Array {
-    const key = set.join(',');
-    const cached = cache.get(key);
-    if (cached !== undefined) return cached;
-    const dist = new Uint16Array(keys.length).fill(infinity);
+    let maskKey = 0;
+    let strKey = '';
+    if (useBitmask) {
+      for (const id of set) maskKey |= 1 << id;
+      const hit = bitCache.get(maskKey);
+      if (hit !== undefined) return hit;
+    } else {
+      strKey = set.join(',');
+      const hit = strCache.get(strKey);
+      if (hit !== undefined) return hit;
+    }
+    const dist = new Uint16Array(vertexCount).fill(infinity);
     if (set.length === 1) {
       for (const v of terminals[set[0]!]!) dist[v] = 0;
     } else {
@@ -44,33 +60,40 @@ export function federationRouteValidator(
         set.forEach((id, i) => ((mask & (1 << i)) !== 0 ? left : right).push(id));
         const a = distances(left);
         const b = distances(right);
-        for (let v = 0; v < dist.length; v++) {
+        for (let v = 0; v < vertexCount; v++) {
           const cost = a[v]! + b[v]! - weight[v]!;
           if (cost < dist[v]!) dist[v] = cost;
         }
       }
     }
 
-    // Edge weights are zero or one. A bucket can gain more vertices while it is being drained.
-    const buckets: number[][] = [];
-    for (let v = 0; v < dist.length; v++) {
-      if (dist[v]! < infinity) (buckets[dist[v]!] ??= []).push(v);
+    // 0-1 BFS：初始距离经计数排序入队，0 权边入队首、1 权边入队尾，最终 dist 与桶式 Dijkstra 逐值一致。
+    countScratch.fill(0);
+    for (let v = 0; v < vertexCount; v++) {
+      if (dist[v]! < infinity) countScratch[dist[v]! + 1]!++;
     }
-    for (let cost = 0; cost < buckets.length; cost++) {
-      const bucket = buckets[cost];
-      if (bucket === undefined) continue;
-      for (let j = 0; j < bucket.length; j++) {
-        const v = bucket[j]!;
-        if (dist[v] !== cost) continue;
-        for (const n of edges[v]!) {
-          const next = cost + weight[n]!;
-          if (next >= dist[n]!) continue;
-          dist[n] = next;
-          (buckets[next] ??= []).push(n);
-        }
+    for (let c = 1; c < countScratch.length; c++) countScratch[c]! += countScratch[c - 1]!;
+    let head = dequeBase;
+    let tail = dequeBase;
+    for (let v = 0; v < vertexCount; v++) {
+      const d = dist[v]!;
+      if (d < infinity) deque[dequeBase + countScratch[d]!++] = v;
+    }
+    tail += countScratch[infinity - 1]!;
+    while (head < tail) {
+      const v = deque[head++]!;
+      const cost = dist[v]!;
+      for (const n of edges[v]!) {
+        const w = weight[n]!;
+        const next = cost + w;
+        if (next >= dist[n]!) continue;
+        dist[n] = next;
+        if (w === 0) deque[--head] = n;
+        else deque[tail++] = n;
       }
     }
-    cache.set(key, dist);
+    if (useBitmask) bitCache.set(maskKey, dist);
+    else strCache.set(strKey, dist);
     return dist;
   }
 
