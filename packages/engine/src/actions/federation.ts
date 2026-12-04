@@ -778,6 +778,10 @@ function computeFederationShapes(state: GameState, idx: PlayerIndex): Federation
   // 3+ 分量的部分合并解（如 4+2+1 三组合），必须枚举子集。
   const groups: HexKey[][] = ivitsExtending ? [baseHexes, ...components] : components;
   const pvs = groups.map((g, i) => (i === 0 && ivitsExtending ? basePv : componentPv(state, idx, g)));
+  let totalCandidatePv = 0;
+  for (const pv of pvs) totalCandidatePv += pv;
+  // 所有候选形状均为整分量并集（含 Ivits 扩建吸收的邻接分量）；总电力不足时任何子集都不达标。
+  if (totalCandidatePv < threshold) return finish(shapes);
   const pvByGroup = new Map(groups.map((group, i) => [group, pvs[i]!]));
   if (groups.length >= 2 && groups.length <= MAX_SUBSET_COMPONENTS) {
     const n = groups.length;
@@ -1039,9 +1043,57 @@ export function createFederationQuote() {
     cheapestFederation(state, idx, distances, budget);
 }
 
+/** 非 Ivits 扩建时，0 卫星联邦存在 ⟺ 某个未入邦且不在禁区的连通分量自身 pv ≥ 门槛。 */
+function hasZeroSatelliteComponent(state: GameState, idx: PlayerIndex): boolean {
+  const p = state.players[idx]!;
+  if (p.faction === 'ivits' && existingFederationHexes(state, idx).size > 0) {
+    return federationShapesEntryCached(state, idx).minSatellites === 0;
+  }
+  const forbidden = new Set<HexKey>();
+  for (const key of mapKeys(state.map)) {
+    if (state.map[key]!.federations.includes(idx)) {
+      forbidden.add(key);
+      for (const nb of mapNeighbors(state.map, key)) forbidden.add(nb);
+    }
+  }
+  const threshold = federationThreshold(state, idx, false);
+  const remaining = new Set<HexKey>();
+  for (const key of mapKeys(state.map)) {
+    if (!forbidden.has(key) && !state.map[key]!.federations.includes(idx) && isFederationPlanet(state, idx, key)) {
+      remaining.add(key);
+    }
+  }
+  const queue: HexKey[] = [];
+  while (remaining.size > 0) {
+    const start = remaining.values().next().value!;
+    remaining.delete(start);
+    queue[0] = start;
+    let pv = federationPvOf(state, idx, start);
+    for (let head = 0; head < queue.length; head++) {
+      if (pv >= threshold) return true;
+      const cur = queue[head]!;
+      for (const nb of mapNeighbors(state.map, cur)) {
+        if (!remaining.has(nb)) continue;
+        remaining.delete(nb);
+        pv += federationPvOf(state, idx, nb);
+        queue.push(nb);
+      }
+    }
+    if (pv >= threshold) return true;
+    queue.length = 0;
+  }
+  return false;
+}
+
 function cheapestFederation(
   state: GameState, idx: PlayerIndex, distances: Map<string, number>, budget: number,
 ): { satellites: number; tokens: FederationTokenId[] } | null {
+  const cap = Math.min(budget, satelliteSupply(state, idx));
+  if (cap <= 0) {
+    if (cap < 0 || !hasZeroSatelliteComponent(state, idx)) return null;
+    const zeroTokens = availableTokenIds(state, idx);
+    return zeroTokens.length > 0 ? { satellites: 0, tokens: zeroTokens } : null;
+  }
   const direct = FEDERATION_SHAPES_CACHE.get(state)?.get(idx);
   let satellites: number;
   if (direct !== undefined) {
@@ -1056,7 +1108,7 @@ function cheapestFederation(
       distances.set(key, satellites);
     }
   }
-  if (!Number.isFinite(satellites) || satellites > Math.min(budget, satelliteSupply(state, idx))) return null;
+  if (!Number.isFinite(satellites) || satellites > cap) return null;
   const tokens = availableTokenIds(state, idx);
   return tokens.length > 0 ? { satellites, tokens } : null;
 }

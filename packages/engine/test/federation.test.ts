@@ -823,4 +823,40 @@ describe('联邦子集合并枚举（3+ 分量）', () => {
       }
     }
   });
+
+  it('零卫星预算报价只在单分量独立达标时返回 0 卫星，需卫星桥接的分量对直接判不可付', () => {
+    const pairOnly = rig((s) => {
+      s.map = {};
+      const cells: [HexKey, 'terra' | 'oxide' | 'empty'][] = [
+        ['0,0', 'terra'], ['1,0', 'empty'], ['2,0', 'oxide'],
+        ['0,1', 'empty'], ['1,-1', 'empty'], ['2,-1', 'empty'],
+      ];
+      for (const [k, planet] of cells) s.map[k] = { sector: '1', planet, deepSpace: false, federations: [] };
+      put(s, '0,0', 'pi');
+      put(s, '2,0', 'ac2');
+      s.players[0]!.techTiles.push('tech3');
+      s.players[0]!.power = { bowl1: 0, bowl2: 0, bowl3: 0, gaia: 0, brainstone: 'none' };
+    });
+    const quote = createFederationQuote();
+    expect(quote(pairOnly, 0, Infinity)?.satellites).toBe(1);
+    expect(quote(pairOnly, 0, 0)).toBeNull();
+    expect(quote(pairOnly, 0)).toBeNull();
+    expect(quote(pairOnly, 0, 1)?.satellites).toBe(1);
+    expect(quote(pairOnly, 0, -1)).toBeNull();
+
+    const singleComp = rig((s) => {
+      s.map = {};
+      const cells: [HexKey, 'terra' | 'oxide' | 'empty'][] = [
+        ['0,0', 'terra'], ['1,-1', 'oxide'], ['0,-1', 'terra'], ['1,0', 'empty'], ['0,1', 'empty'],
+      ];
+      for (const [k, planet] of cells) s.map[k] = { sector: '1', planet, deepSpace: false, federations: [] };
+      put(s, '0,0', 'pi');
+      put(s, '1,-1', 'ts');
+      put(s, '0,-1', 'ts');
+      s.players[0]!.power = { bowl1: 0, bowl2: 0, bowl3: 0, gaia: 0, brainstone: 'none' };
+    });
+    expect(quote(singleComp, 0, Infinity)?.satellites).toBe(0);
+    expect(quote(singleComp, 0, 0)).toEqual(quote(singleComp, 0, Infinity));
+    expect(quote(singleComp, 0)?.satellites).toBe(0);
+  });
 });
