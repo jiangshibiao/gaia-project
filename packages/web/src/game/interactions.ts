@@ -455,11 +455,27 @@ export function isReady(sel: Selection): boolean {
   return sel.candidates.length === 1;
 }
 
-/** 当前问题为 hex 字段时的可选格集合（棋盘高亮用）；非 hex 问题返回空集。 */
+/** 候选行动的目标格（顶层 hex 或 payload.hex）。 */
+export function actionHex(a: Action): HexKey | null {
+  const top = (a as { hex?: unknown }).hex;
+  if (typeof top === 'string') return top as HexKey;
+  const p = (a as { payload?: Record<string, unknown> }).payload?.hex;
+  return typeof p === 'string' ? (p as HexKey) : null;
+}
+
+/** 当前问题为 hex 字段时的可选格集合（棋盘高亮用）；单候选待确认态同样高亮其目标格。 */
 export function hexTargets(sel: Selection): Set<HexKey> {
   const q = currentQuestion(sel);
-  if (q === null || q.field.kind !== 'hex') return new Set();
-  return new Set(q.options.map((o) => o.value).filter((v): v is HexKey => v !== null) as HexKey[]);
+  if (q !== null) {
+    if (q.field.kind !== 'hex') return new Set();
+    return new Set(q.options.map((o) => o.value).filter((v): v is HexKey => v !== null) as HexKey[]);
+  }
+  const out = new Set<HexKey>();
+  for (const a of sel.candidates) {
+    const h = actionHex(a);
+    if (h !== null) out.add(h);
+  }
+  return out;
 }
 
 /** 列表模式/退化直选：候选一句话描述。 */

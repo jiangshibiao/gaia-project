@@ -32,10 +32,10 @@ export const SB_FINAL_SLOTS: readonly { x: number; y: number; w: number }[] = [
   { x: 0.671, y: 0.74, w: 0.15 },
 ];
 
-/** 终局计数轨（绿条）：count 0..10 线性映射 x0→x1，标记圆心 y（相对图高）。 */
+/** 终局计数轨（绿条）：count 0..10 线性映射 x0→x1（按 0–10 印刷数字与绿色柱中心实测），标记圆心 y（相对图高）。 */
 export const SB_FINAL_ROWS: readonly { x0: number; x1: number; y: number }[] = [
-  { x0: 0.182, x1: 0.555, y: 0.55 },
-  { x0: 0.182, x1: 0.555, y: 0.732 },
+  { x0: 0.1955, x1: 0.5513, y: 0.5545 },
+  { x0: 0.1955, x1: 0.5513, y: 0.73 },
 ];
 
 /** 计数标记直径（相对图宽）。 */

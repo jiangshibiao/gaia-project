@@ -11,8 +11,9 @@ import type { ReactElement } from 'react';
 import { FACTIONS } from '@gaia/engine';
 import type { FactionId, PlayerIndex, SpecialActionId } from '@gaia/engine';
 import type { FilteredState } from '@gaia/protocol';
-import { ACTION_TOKEN_IMAGE, boosterImage, factionPanelImage, shuttleImage } from '../assets';
+import { ACTION_TOKEN_IMAGE, boosterImage, factionPanelImage, SHUTTLE_COLOR_FILTER, shuttleImage } from '../assets';
 import { boosterName, factionName, shipName } from './display';
+import { TileRewardSummary } from './ResourceGainIcons';
 import {
   PANEL_SHUTTLE_SLOTS,
   PANEL_SHUTTLE_W,
@@ -28,7 +29,7 @@ const FACTION_ADJUST: Record<FactionId, string> = {
   lantids: 'PI：可在对手已殖民星球放附加矿；1-3 人局 PI 覆盖板增强',
   xenos: '第 3 个起始矿（增强）',
   gleens: '每颗盖亚星 +2vp；无 QIC 收入（削弱）',
-  taklons: '脑石（每充能 ≈1o/3c；绝不留碗 III 过夜）',
+  taklons: '利爪脑石（专属大魔力豆，III 区花掉抵 3 魔力；每充能 ≈1o/3c；绝不留碗 III 过夜）',
   ambas: '导航轨 L1 起步；每轮 1 次矿↔贸易站互换（增强）',
   'hadsch-hallas': '起始信用收入全场最佳；PI 可换资源（增强）',
   ivits: '无起始矿（改放 PI + 空间站）；I/II 区各仅 2 电力（削弱）',
@@ -94,6 +95,9 @@ export function PanelBoosterStack({ state, seat, flashBooster = false, specialAv
               title="助推片特殊行动：本轮已用"
             />
           ) : null}
+          <span className="tile-hover-pop">
+            <TileRewardSummary kind="booster" id={p.booster} />
+          </span>
         </span>
       ) : null}
     </div>
@@ -158,7 +162,7 @@ export function ExplorationBoard({ state, seat, specialAvailable, onSpecialActio
             }}
             title={shuttle !== undefined ? `已派往 ${shipName(shuttle.ship)}` : '未派遣'}
           >
-            {used ? null : <img src={shuttleImage(factionColor)} alt="穿梭机" />}
+            {used ? null : <img src={shuttleImage(factionColor)} style={{ filter: SHUTTLE_COLOR_FILTER[factionColor] }} alt="穿梭机" />}
           </span>
         );
       })}

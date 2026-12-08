@@ -443,7 +443,7 @@ export function describeAction(state: GameState, seat: PlayerIndex, action: Acti
     case 'burn':
       return '烧脑（不耗回合）：II区弃1token，另1个II区token→III区';
     case 'brainstone-charge':
-      return `充能后将脑石放在 ${action.destination}`;
+      return `充能后将利爪脑石放在 ${action.destination}`;
     case 'charge': {
       const pending = state.pending;
       const offer = pending?.kind === 'charge' ? pending.queue[0] : undefined;
@@ -451,7 +451,7 @@ export function describeAction(state: GameState, seat: PlayerIndex, action: Acti
       const result = previewPassiveCharge(state.players[offer.player]!, action.amount ?? offer.amount, action, state.config.taklonsChargeRules ?? 'legacy');
       const after = result.player.power;
       const bowls = result.player.faction === 'taklons'
-        ? `；普豆 I/II/III=${after.bowl1}/${after.bowl2}/${after.bowl3}，脑石 ${after.brainstone}` : '';
+        ? `；普豆 I/II/III=${after.bowl1}/${after.bowl2}/${after.bowl3}，利爪脑石 ${after.brainstone}` : '';
       return `接受充能${result.amount}pw（-${result.vpCost}vp）${bowls}`;
     }
     case 'decline-charge':
@@ -477,7 +477,8 @@ export function describeAction(state: GameState, seat: PlayerIndex, action: Acti
     case 'free-mine':
       return action.hex !== null ? `免费建矿在${action.hex}` : '跳过免费建矿';
     case 'income-order':
-      return action.order === 'tokens-first' ? '收入结算：先拿 power token 再充能' : '收入结算：先充能再拿 power token';
+      if (action.stepIndex !== undefined) return `收入结算：领取第 ${action.stepIndex + 1} 项魔力收入`;
+      return action.order === 'tokens-first' ? '收入结算：先拿魔力豆再充能' : '收入结算：先充能再拿魔力豆';
     case 'confirm-turn':
       return '完成回合（确认推进）';
   }

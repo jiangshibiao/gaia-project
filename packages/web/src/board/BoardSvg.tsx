@@ -309,13 +309,44 @@ function DeepSpaceLayer({ placements }: { placements: MapPlacements }): ReactEle
   );
 }
 
+interface SavedMapView {
+  view: ViewBox | null;
+  zoom: number;
+  rotOffset: number;
+}
+
+function loadMapView(key: string): SavedMapView | null {
+  if (typeof localStorage === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw === null) return null;
+    const j = JSON.parse(raw) as Partial<SavedMapView>;
+    const rotOffset = typeof j.rotOffset === 'number' && Number.isFinite(j.rotOffset) ? j.rotOffset : 0;
+    const zoom = typeof j.zoom === 'number' && Number.isFinite(j.zoom) ? clampZoom(j.zoom) : 1;
+    const v = j.view as Record<string, unknown> | null | undefined;
+    const validView =
+      v !== null && typeof v === 'object' &&
+      ['x', 'y', 'w', 'h'].every((k) => typeof v[k] === 'number' && Number.isFinite(v[k])) &&
+      (v.w as number) > 0 && (v.h as number) > 0;
+    return { view: validView ? (v as unknown as ViewBox) : null, zoom, rotOffset };
+  } catch {
+    return null;
+  }
+}
+
 export const BoardSvg = forwardRef<BoardSvgHandle, BoardSvgProps>(function BoardSvg({ state, highlights, dimHighlights, flashHexes, onHexClick, onShipClick, snapPreview, selectedHexes, suppressHover, directClickAll }, ref): ReactElement {
   const containerRef = useRef<HTMLDivElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
   const [hover, setHover] = useState<HoverInfo | null>(null);
+  /** 视角持久化键：按人数 + 地图种子区分（刷新/重连后恢复缩放、平移与旋转）。 */
+  const viewStorageKey = `gaia:map-view:${state.config.playerCount}:${state.config.seed}`;
+  const initialViewRef = useRef<SavedMapView | null>(null);
+  if (initialViewRef.current === null) {
+    initialViewRef.current = loadMapView(viewStorageKey) ?? { view: null, zoom: 1, rotOffset: 0 };
+  }
   /** 当前视口（null = 自适应全图）。 */
-  const [view, setView] = useState<ViewBox | null>(null);
-  const zoomRef = useRef(1);
+  const [view, setView] = useState<ViewBox | null>(initialViewRef.current.view);
+  const zoomRef = useRef(initialViewRef.current.zoom);
   const viewRef = useRef<ViewBox | null>(null);
   viewRef.current = view;
   /** 拖拽抑制 click（拖动 > 4px 后不触发 hex 点击）。 */
@@ -341,7 +372,7 @@ export const BoardSvg = forwardRef<BoardSvgHandle, BoardSvgProps>(function Board
   /** 默认取向：任意角度扫描，旋转后包围盒宽度最大（最宽轴严格水平）。 */
   const defaultDeg = useMemo(() => bestHorizontalRotation(mapPoints, rotCx, rotCy), [mapPoints, rotCx, rotCy]);
   /** 相对默认水平的偏移角（控件显示/存储语义；0 = 默认水平）。 */
-  const [rotOffset, setRotOffset] = useState(0);
+  const [rotOffset, setRotOffset] = useState(initialViewRef.current.rotOffset);
   /** 内部渲染角 = 默认水平角 + 偏移。 */
   const deg = defaultDeg + rotOffset;
   const rotRef = useRef({ deg: 0, cx: 0, cy: 0 });
@@ -451,6 +482,28 @@ export const BoardSvg = forwardRef<BoardSvgHandle, BoardSvgProps>(function Board
     setView(null);
     setRotOffset(0);
   };
+
+  // 换局（不同种子/人数）时载入对应存档视角
+  useEffect(() => {
+    const saved = loadMapView(viewStorageKey) ?? { view: null, zoom: 1, rotOffset: 0 };
+    zoomRef.current = saved.zoom;
+    setView(saved.view);
+    setRotOffset(saved.rotOffset);
+  }, [viewStorageKey]);
+
+  // 视角变化防抖落盘（拖拽/滚轮/旋转结束后 200ms 写入，刷新后保持）
+  useEffect(() => {
+    if (typeof localStorage === 'undefined') return;
+    const t = window.setTimeout(() => {
+      try {
+        const payload: SavedMapView = { view, zoom: zoomRef.current, rotOffset };
+        localStorage.setItem(viewStorageKey, JSON.stringify(payload));
+      } catch {
+        // 存储满或隐私模式不可写时静默跳过
+      }
+    }, 200);
+    return () => window.clearTimeout(t);
+  }, [viewStorageKey, view, rotOffset]);
 
   /** 角度归一到 (−180, 180]。 */
   const normDeg = (d: number): number => {

@@ -82,11 +82,12 @@ export const SHIP_CALIBRATION: Record<ShipId, ShipCalibration> = {
   rebellion: {
     width: 2000,
     height: 621,
+    // 板上印刷穿梭机剪影宽 ≈108px（0.054 图宽、15.3% 图高，与 TF 号 15.7% 同比例）
     shuttleSlots: [
-      { x: 0.203, y: 0.242 },
-      { x: 0.203, y: 0.427 },
-      { x: 0.203, y: 0.62 },
-      { x: 0.203, y: 0.797 },
+      { x: 0.2045, y: 0.239 },
+      { x: 0.2045, y: 0.428 },
+      { x: 0.2045, y: 0.618 },
+      { x: 0.2045, y: 0.8 },
     ],
     // 行动格中心/外径按 PIL 标定（外轮廓 ≈230px = 0.115 图宽）
     actionSpaces: [
@@ -97,7 +98,7 @@ export const SHIP_CALIBRATION: Record<ShipId, ShipCalibration> = {
     techSlot: { x: 0.835, y: 0.483 },
     fedToken: { x: 0.668, y: 0.628 },
     artifacts: null,
-    shuttleSize: 0.03,
+    shuttleSize: 0.06,
     actionSize: 0.11,
     actionTokenSize: 0.105,
     techWidth: 0.15,
@@ -133,11 +134,12 @@ export const SHIP_CALIBRATION: Record<ShipId, ShipCalibration> = {
   eclipse: {
     width: 2000,
     height: 621,
+    // 板上印刷穿梭机剪影宽 ≈106px（与叛乱号同版 Feuerland 渲染）
     shuttleSlots: [
-      { x: 0.283, y: 0.218 },
-      { x: 0.283, y: 0.419 },
-      { x: 0.283, y: 0.608 },
-      { x: 0.283, y: 0.788 },
+      { x: 0.2865, y: 0.217 },
+      { x: 0.2865, y: 0.419 },
+      { x: 0.2865, y: 0.609 },
+      { x: 0.2865, y: 0.789 },
     ],
     // 行动格中心/外径按 PIL 标定（外轮廓 ≈250px = 0.125 图宽）
     actionSpaces: [
@@ -148,7 +150,7 @@ export const SHIP_CALIBRATION: Record<ShipId, ShipCalibration> = {
     techSlot: { x: 0.75, y: 0.342 },
     fedToken: { x: 0.685, y: 0.7 },
     artifacts: null,
-    shuttleSize: 0.03,
+    shuttleSize: 0.06,
     actionSize: 0.12,
     actionTokenSize: 0.115,
     techWidth: 0.15,

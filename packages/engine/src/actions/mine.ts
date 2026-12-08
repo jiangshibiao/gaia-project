@@ -47,6 +47,8 @@ export interface MineOptions {
   asteroidNoGaiaformer?: boolean;
   /** ship-terraform-step：免 Gaia 居住费、不得 proto +6vp、排除 asteroid 目标（参考 spaceship 建矿路径）。 */
   shipCreditBuild?: boolean;
+  /** 排除小行星目标（power2/power6/booster4/space-giants-mine/tink1/tink4/techlf1 等地改步建矿入口）。 */
+  excludeAsteroid?: boolean;
 }
 
 /** 一次建矿目标的完整成本（枚举与 apply 共用同一计算，保证一致）。 */
@@ -230,8 +232,10 @@ export function computeMineTargetWithContext(
   let credits = 0;
   let qic = 0;
   if (planet === 'asteroid') {
-    // ship-terraform-step 不能以小行星为目标（参考 spaceship 建矿路径排除）。
-    if (opts?.shipCreditBuild === true) {
+    // 小行星不可地形改造：以免费地改步数殖民的入口（power2/power6/booster4/
+    // space-giants-mine/tink1/tink4/techlf1/ship-terraform-step）均不能选它；
+    // 合法路径为普通建矿（牺牲 1 盖亚形成器）、日蚀号 6 元格与联邦金面免费矿。
+    if (opts?.shipCreditBuild === true || opts?.excludeAsteroid === true) {
       return null;
     }
     // 牺牲 1 可用 gaiaformer（lost+1），免矿费；ship-asteroid-mine 可免 gaiaformer。

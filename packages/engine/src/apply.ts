@@ -21,7 +21,7 @@ import { applyFormFederation } from './actions/federation.js';
 import { applyBoardAction, applySpecialAction } from './actions/board-actions.js';
 import { applyExploreShip, applyInspectArtifact, applyShipAction } from './actions/ships.js';
 import { applyChooseTinkering, applyFreeMine, applyGainTechTile } from './actions/pending.js';
-import { applyIncomeOrder } from './actions/income.js';
+import { applyIncomeOrder, applyIncomeStep } from './actions/income.js';
 import { chargePower, gainPowerTokens } from './state.js';
 import { activateNextIncomePending, advanceTurn, settleRoundStart } from './turn.js';
 
@@ -92,8 +92,13 @@ export function settleIncomeSkips(state: GameState, actionType: string): GameSta
   while (out.pending?.kind === 'income-order') {
     const pd = out.pending;
     const p = out.players[pd.player]!;
-    gainPowerTokens(p, pd.tokens);
-    chargePower(p, pd.charge);
+    if (pd.steps !== undefined) {
+      for (const s of pd.steps.filter((x) => x.powerToken !== undefined)) applyIncomeStep(p, s);
+      for (const s of pd.steps.filter((x) => x.powerToken === undefined)) applyIncomeStep(p, s);
+    } else {
+      gainPowerTokens(p, pd.tokens);
+      chargePower(p, pd.charge);
+    }
     activateNextIncomePending(out);
   }
   return out;
@@ -221,7 +226,7 @@ function dispatch(state: GameState, action: Action, opts?: ApplyOptions): void {
       applyGainTechTile(state, action);
       return;
     case 'income-order':
-      applyIncomeOrder(state, action.order);
+      applyIncomeOrder(state, action);
       return;
     case 'free-mine':
       applyFreeMine(state, action.hex);

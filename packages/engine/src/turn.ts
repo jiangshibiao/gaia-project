@@ -7,7 +7,7 @@
  * （收入 → 盖亚）→ currentPlayerIdx=turnOrder[0]；
  * round==6 全员 pass → 终局计分（score.ts finalScoring）。
  */
-import type { GameState, PlayerIndex, PlayerState, ResearchTrack } from './types.js';
+import type { GameState, IncomePowerStep, PlayerIndex, PlayerState, ResearchTrack } from './types.js';
 import { FACTIONS } from './data/factions.js';
 import { RESEARCH_TRACKS } from './data/research.js';
 import { TECH_TILES } from './data/techs.js';
@@ -16,6 +16,7 @@ import type { ResourceGain } from './data/rewards.js';
 import { applyGain, gainPowerTokensToBowl3, moveGaiaPowerToBowl } from './state.js';
 import { finalScoring } from './score.js';
 import { tinkeringChoices } from './actions/pending.js';
+import { analyzeIncomeSteps, applyIncomeStep } from './actions/income.js';
 import { ECONOMY_OVERLAY } from './data/lostfleet.js';
 
 /** 面板建筑初始数（收入轨按"已移除数量"揭开）。 */
@@ -57,7 +58,13 @@ export function activateNextIncomePending(state: GameState): void {
     state.lastEvents = [...state.lastEvents, `round-${state.round}-start`];
     return;
   }
-  state.pending = { kind: 'income-order', player: next.player, tokens: next.tokens, charge: next.charge };
+  state.pending = {
+    kind: 'income-order',
+    player: next.player,
+    tokens: next.tokens,
+    charge: next.charge,
+    ...(next.steps !== undefined ? { steps: next.steps.map((s) => ({ ...s })) } : {}),
+  };
 }
 
 /** 判断先拿新豆再充能，是否能把全部在外的豆推入 III 区。 */
@@ -70,21 +77,6 @@ export function incomeCanFullyCharge(p: PlayerState, tokens: number, charge: num
 }
 
 /**
- * 收入充能顺序是否需要玩家决策：同时含 token 与充能、充能会碰到 II 区
- * （charge > I 区 token 数；I→II 优先下充能先清 I 区，charge ≤ I 区时新 token
- * 与 II 区旧 token 的命运与顺序无关）且加完 token 也无法转满。能充满时自动先拿豆；
- * 此时若先充能，后拿的新豆会留在 I 区。
- * 注：比较基准必须是 I 区而非 II 区——I→II 优先下链底在 I 区，tokens-first
- * 的新豆必被卷进链底（charge > I 区时两序不同，如 I0/II4/tokens1/charge4
- * → (0,2,3) vs (1,0,4)）。
- */
-function incomeOrderNeedsDecision(p: PlayerState, tokens: number, charge: number): boolean {
-  if (tokens <= 0 || charge <= 0) return false;
-  const bowl1Tokens = p.power.bowl1 + (p.power.brainstone === 'bowl1' ? 1 : 0);
-  return charge > bowl1Tokens && !incomeCanFullyCharge(p, tokens, charge);
-}
-
-/**
  * 收入阶段（单玩家）：baseIncome + 建筑收入轨（按已移除建筑揭开）+
  * eco/sci 轨收入（仅当前级）+ 科技板收入（被覆盖失效）+ 助推器收入。
  * 合并后统一结算：先资源/vp，再 power token，最后 chargePower（auto-charge 最大）。
@@ -92,11 +84,11 @@ function incomeOrderNeedsDecision(p: PlayerState, tokens: number, charge: number
 function settleIncome(state: GameState, idx: PlayerIndex): void {
   const p = state.players[idx]!;
   const def = FACTIONS[p.faction];
-  const gains: ResourceGain[] = [def.baseIncome];
+  const gains: { gain: ResourceGain; source: string }[] = [{ gain: def.baseIncome, source: '基本收入' }];
   // LF：Lantids 基本收入 +1 power token 到 I 区（参考 faction-boards/lantids.ts
   // lostFleetIncome "+t"；是每轮收入而非起始 power）。
   if (state.config.lostFleet === true && p.faction === 'lantids') {
-    gains.push({ powerToken: 1 });
+    gains.push({ gain: { powerToken: 1 }, source: '种族能力' });
   }
 
   // 建筑收入轨
@@ -105,22 +97,22 @@ function settleIncome(state: GameState, idx: PlayerIndex): void {
   for (let i = 0; i < mineRevealed; i++) {
     const g = track.mine[i];
     if (g != null) {
-      gains.push(g);
+      gains.push({ gain: g, source: '矿轨' });
     }
   }
   const tsRevealed = INITIAL_BUILDINGS.ts - p.buildings.ts;
   for (let i = 0; i < tsRevealed; i++) {
-    gains.push(track.ts[i]!);
+    gains.push({ gain: track.ts[i]!, source: '贸易站轨' });
   }
   const labRevealed = INITIAL_BUILDINGS.lab - p.buildings.lab;
   for (let i = 0; i < labRevealed; i++) {
-    gains.push(track.lab[i]!);
+    gains.push({ gain: track.lab[i]!, source: '实验室轨' });
   }
   if (p.buildings.ac1 === 0) {
-    gains.push(track.ac1);
+    gains.push({ gain: track.ac1, source: '学院' });
   }
   if (p.buildings.pi === 0) {
-    gains.push(track.pi);
+    gains.push({ gain: track.pi, source: '星际要塞' });
   }
 
   // 研究轨收入（eco/sci，仅当前级生效；LF 时 eco L3/L4 被覆盖板替代，见
@@ -134,7 +126,7 @@ function settleIncome(state: GameState, idx: PlayerIndex): void {
         inc = ECONOMY_OVERLAY[overlay][lvl === 3 ? 'l3' : 'l4'];
       }
       if (inc !== undefined) {
-        gains.push(inc);
+        gains.push({ gain: inc, source: t === 'eco' ? '经济轨' : '科学轨' });
       }
     }
   }
@@ -147,45 +139,43 @@ function settleIncome(state: GameState, idx: PlayerIndex): void {
     }
     const eff = TECH_TILES[t].effect;
     if (eff.kind === 'income' && eff.gain !== undefined) {
-      gains.push(eff.gain);
+      gains.push({ gain: eff.gain, source: '科技板' });
     }
   }
   // LF artifact 收入：art-1k1o 每枚 +1k+1o（并入统一结算）；
-  // art-pwt 每枚 +2 power token 直接 III 区（applyGain 不支持直接入 III 区，单独结算）。
+  // art-pwt 每枚 +2 power token 直接 III 区（与充能顺序无关，单独结算）。
   const art1k1o = p.artifacts.filter((a) => a.id === 'art-1k1o').length;
   if (art1k1o > 0) {
-    gains.push({ knowledge: art1k1o, ore: art1k1o });
+    gains.push({ gain: { knowledge: art1k1o, ore: art1k1o }, source: '圣器' });
   }
 
   // 助推器收入
   if (p.booster !== null) {
-    gains.push(BOOSTERS[p.booster].income);
+    gains.push({ gain: BOOSTERS[p.booster].income, source: '助推器' });
   }
 
-  // 合并结算
-  const merged: ResourceGain = {};
-  for (const g of gains) {
-    merged.ore = (merged.ore ?? 0) + (g.ore ?? 0);
-    merged.credits = (merged.credits ?? 0) + (g.credits ?? 0);
-    merged.knowledge = (merged.knowledge ?? 0) + (g.knowledge ?? 0);
-    merged.qic = (merged.qic ?? 0) + (g.qic ?? 0);
-    merged.vp = (merged.vp ?? 0) + (g.vp ?? 0);
-    merged.chargePower = (merged.chargePower ?? 0) + (g.chargePower ?? 0);
-    merged.powerToken = (merged.powerToken ?? 0) + (g.powerToken ?? 0);
-    merged.gaiaformer = (merged.gaiaformer ?? 0) + (g.gaiaformer ?? 0);
+  // 非魔力资源合并结算；魔力豆与充能按来源拆成独立图标项（规则书：顺序玩家自定）
+  const rest: ResourceGain = {};
+  const steps: IncomePowerStep[] = [];
+  for (const { gain: g, source } of gains) {
+    rest.ore = (rest.ore ?? 0) + (g.ore ?? 0);
+    rest.credits = (rest.credits ?? 0) + (g.credits ?? 0);
+    rest.knowledge = (rest.knowledge ?? 0) + (g.knowledge ?? 0);
+    rest.qic = (rest.qic ?? 0) + (g.qic ?? 0);
+    rest.vp = (rest.vp ?? 0) + (g.vp ?? 0);
+    rest.gaiaformer = (rest.gaiaformer ?? 0) + (g.gaiaformer ?? 0);
+    if (g.powerToken !== undefined && g.powerToken > 0) steps.push({ source, powerToken: g.powerToken });
+    if (g.chargePower !== undefined && g.chargePower > 0) steps.push({ source, chargePower: g.chargePower });
   }
-  // 收入充能顺序：同时含 token 与充能、且顺序有实际影响（充能会碰到 I 区）
-  // 且无法转满时——defer 给玩家决策（incomeQueue），其余照常自动结算。
-  const tokens = merged.powerToken ?? 0;
-  const charge = merged.chargePower ?? 0;
-  if (incomeOrderNeedsDecision(p, tokens, charge)) {
-    const rest = { ...merged };
-    delete rest.powerToken;
-    delete rest.chargePower;
-    applyGain(state, idx, rest);
-    state.incomeQueue.push({ player: idx, tokens, charge });
+  applyGain(state, idx, rest);
+
+  const tokens = steps.reduce((n, s) => n + (s.powerToken ?? 0), 0);
+  const charge = steps.reduce((n, s) => n + (s.chargePower ?? 0), 0);
+  // 仅当不同领取顺序会产生不同终态魔力分布时才置待决；否则按原序自动结清
+  if (steps.length > 1 && analyzeIncomeSteps(p, steps).distinctOutcomes > 1) {
+    state.incomeQueue.push({ player: idx, tokens, charge, steps });
   } else {
-    applyGain(state, idx, merged);
+    for (const s of steps) applyIncomeStep(p, s);
   }
   // LF art-pwt：每枚 +2 power token 直接 III 区。
   const artPwt = p.artifacts.filter((a) => a.id === 'art-pwt').length;

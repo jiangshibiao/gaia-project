@@ -88,6 +88,8 @@ function clonePending(p: PendingDecision | null): PendingDecision | null {
       return { ...p, thenCharge: p.thenCharge.map(o => ({ ...o })) };
     case 'free-mine':
       return { ...p, opts: { ...p.opts }, thenCharge: p.thenCharge.map(o => ({ ...o })) };
+    case 'income-order':
+      return { ...p, ...(p.steps !== undefined ? { steps: p.steps.map(s => ({ ...s })) } : {}) };
     default:
       return { ...p };
   }
@@ -114,7 +116,7 @@ export function cloneState(state: GameState): GameState {
     pending: clonePending(state.pending),
     gaiaProjectsInProgress: state.gaiaProjectsInProgress.map(p => ({ ...p })),
     gaiaPhaseQueue: state.gaiaPhaseQueue.slice(),
-    incomeQueue: state.incomeQueue.map(p => ({ ...p })),
+    incomeQueue: state.incomeQueue.map(p => ({ ...p, ...(p.steps !== undefined ? { steps: p.steps.map(s => ({ ...s })) } : {}) })),
     winner: state.winner === null ? null : state.winner.slice(),
     lastEvents: state.lastEvents.slice(),
   };

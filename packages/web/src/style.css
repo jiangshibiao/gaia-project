@@ -393,8 +393,8 @@ select {
   flex: none;
   display: flex;
   align-items: center;
-  gap: 0.5vw;
-  padding: 0 0.8vw;
+  gap: 0;
+  padding: 0;
   background: #111a2e;
   border-bottom: 1px solid #2a3a5f;
   font-size: min(1.8vh, 0.95vw);
@@ -407,6 +407,8 @@ select {
 
 .topbar-left {
   width: calc(var(--mat-w) + 1.2vh);
+  box-sizing: border-box;
+  padding: 0 0.8vw;
   flex: none;
   display: flex;
   align-items: center;
@@ -419,18 +421,21 @@ select {
 .topbar-center {
   flex: 1;
   min-width: 0;
+  box-sizing: border-box;
+  padding: 0 0.6vh;
   display: flex;
   align-items: center;
-  justify-content: center;
-  gap: 0.6vw;
+  gap: 0.4vw;
 }
 .topbar-leave {
   width: var(--rail-r-w);
+  box-sizing: border-box;
+  padding: 0 0.6vh;
   flex: none;
   display: flex;
   align-items: center;
   justify-content: space-evenly;
-  gap: 1vw;
+  gap: 0.8vw;
   min-width: 0;
 }
 
@@ -465,11 +470,69 @@ select {
   gap: 0.6vw;
 }
 
+/* 全局 12 列固定网格：左 10 列行动按钮等宽拉伸，右 2 列永久预留给「撤销 / 完成」 */
 .topbar-actions {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  align-items: center;
+  gap: 0.3vw;
+}
+
+.topbar-main-acts {
+  grid-column: 1 / 11;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 0.3vw;
-  flex: none;
+}
+
+.topbar-main-acts > .top-act,
+.topbar-main-acts > .convert-group {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.topbar-main-acts > .top-act {
+  padding-left: 0.25vw;
+  padding-right: 0.25vw;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 兑换容器绝不能 overflow:hidden——否则会裁掉绝对定位的兑换/烧脑下拉菜单 */
+.topbar-main-acts > .convert-group {
+  overflow: visible;
+}
+
+.topbar-main-acts > .convert-group > .top-act {
+  width: 100%;
+  padding-left: 0.25vw;
+  padding-right: 0.25vw;
+}
+
+.topbar-undo-slots {
+  grid-column: 11 / 13;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.3vw;
+}
+
+.topbar-undo-slots > .undo-bar {
+  flex: 1;
+  min-width: 0;
+}
+
+.topbar-undo-slots .undo-btn,
+.topbar-undo-slots .undo-dismiss,
+.topbar-undo-slots > .top-act-slot {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 3.2vh;
+  padding-left: 0.25vw;
+  padding-right: 0.25vw;
 }
 
 .top-act {
@@ -757,33 +820,24 @@ select {
   flex-direction: column;
 }
 
-/* 行动确认/撤销条（星图左下浮层，事件日志上方避让） */
+/* 行动确认/撤销按钮组（顶栏操作按钮末尾并排，与 .top-act 同尺寸） */
 .undo-bar {
-  position: absolute;
-  left: 50%;
-  bottom: 1.2vh;
-  transform: translateX(-50%);
-  z-index: 25;
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 6px 12px;
-  background: #101827e6;
-  border: 1px solid var(--accent);
-  border-radius: 8px;
-  font-size: min(1.6vh, 12px);
+  gap: 0.3vw;
+  flex: none;
   white-space: nowrap;
-  box-shadow: 0 2px 10px #00000088;
-}
-
-.undo-delta {
-  color: var(--ink);
 }
 
 .undo-bar .undo-btn,
 .undo-bar .undo-dismiss {
-  font-size: min(1.5vh, 11px);
-  padding: 2px 10px;
+  font-size: min(1.6vh, 0.82vw);
+  padding: 0 0.6vw;
+}
+
+.undo-bar .undo-btn {
+  border-color: #d99a3c;
+  color: #f3cf87;
 }
 
 /* 星图行动/AI 播报舞台（伯明翰式串行播报；地图底部居中不挡顶部等待/选择浮层，撤销条出现时上移避让） */
@@ -826,6 +880,17 @@ select {
 
 .action-announce.ai {
   border-color: #c98a2e;
+}
+
+.action-announce.action:not(.ai) {
+  border-color: #5b9be6;
+  box-shadow: 0 0 12px #5b9be633, 0 4px 16px rgba(0, 0, 0, 0.4);
+}
+
+.action-announce.undo {
+  border-color: #e06c5b;
+  color: #ffdcd6;
+  box-shadow: 0 0 12px #e06c5b44, 0 4px 16px rgba(0, 0, 0, 0.4);
 }
 
 .action-announce.round {
@@ -986,6 +1051,7 @@ select {
 }
 
 .booster-tile {
+  position: relative;
   flex: none;
   width: calc(var(--booster-h) * 0.342 + 2px);
   padding: 0;
@@ -1053,6 +1119,514 @@ select {
   gap: 0.6vh;
   background: #101828;
 }
+
+/* 计分区中段：左 = 实图计分圆盘（靠左对齐），右 = 双列玩家顺位面板；下 = 常驻计分表 */
+.scoreboard-mid {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: stretch;
+  gap: 0.6vh;
+}
+
+.scoreboard-mid .scoreboard-board {
+  flex: 1 1 auto;
+  min-width: 0;
+  align-items: flex-start;
+}
+
+.turn-order-panel {
+  flex: 0 0 clamp(150px, 11.2vw, 224px);
+  min-height: 0;
+  display: flex;
+  gap: 5px;
+  padding: 5px;
+  box-sizing: border-box;
+  background: #0b1220;
+  border: 1px solid #2a3a5f;
+  border-radius: 8px;
+}
+
+.to-col {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.to-col.next {
+  padding-left: 4px;
+  border-left: 1px dashed #2c3e63;
+}
+
+.to-head {
+  flex: none;
+  font-size: min(1.4vh, 11px);
+  font-weight: 700;
+  text-align: center;
+  color: #8fb0e0;
+  letter-spacing: 0.05em;
+}
+
+.to-col.next .to-head {
+  color: #e0b92e;
+}
+
+.to-col.next.final .to-head {
+  color: #7c8aa5;
+}
+
+.to-slots {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.to-slot {
+  flex: 1 1 0;
+  min-height: 22px;
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 3px;
+  background: #111b30;
+  border: 1px solid #223252;
+  border-radius: 5px;
+}
+
+.to-slot.current {
+  border-color: #e0a93e;
+  background: #231d10;
+}
+
+.to-num {
+  flex: none;
+  width: 11px;
+  font-size: 10px;
+  color: #6f84a8;
+  text-align: center;
+}
+
+.to-token {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+}
+
+.to-token-head {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+}
+
+.to-res {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2px 4px;
+  font-size: min(1.25vh, 10.5px);
+  line-height: 1.2;
+  color: #c5d3ec;
+  white-space: nowrap;
+}
+
+.to-res > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+.to-res .marker-icon {
+  width: 11px;
+  height: 11px;
+  flex: none;
+}
+
+.to-res .wide {
+  grid-column: 1 / -1;
+  color: #d58be8;
+}
+
+.to-dot {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--pc, #888);
+  box-shadow: 0 0 0 1px #00000088, inset 0 2px 2px #ffffff44;
+}
+
+.to-token.active .to-dot {
+  box-shadow: 0 0 0 1.5px #e0a93e, 0 0 6px #e0a93e88;
+}
+
+.to-name {
+  flex: 1;
+  min-width: 0;
+  font-size: min(1.35vh, 10.5px);
+  color: #dce6f7;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.to-token.next .to-name {
+  color: #f3e2ae;
+}
+
+.to-empty {
+  flex: 1;
+  height: 8px;
+  border-radius: 4px;
+  border: 1px dashed #263656;
+  opacity: 0.6;
+}
+
+.to-first {
+  position: absolute;
+  top: -4px;
+  right: -3px;
+  font-size: 9px;
+  line-height: 12px;
+  padding: 0 3px;
+  border-radius: 4px;
+  background: #e0a93e;
+  color: #1a1408;
+  font-weight: 700;
+}
+
+/* 版图下方大图标资源行：矿 / 钱 / 知 / Q / 魔力三区 / 盖亚机 + 右侧科研等级 */
+.mat-resources {
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+
+.mat-resources .marker-icon {
+  width: 16px;
+  height: 16px;
+  object-fit: contain;
+}
+
+.mat-resources .gf-icon {
+  width: 20px;
+  height: 20px;
+}
+
+.mat-resources .res-pw {
+  color: #d58be8;
+  font-weight: 600;
+}
+
+.mat-resources .res-planets {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  white-space: nowrap;
+}
+
+.res-planet-icon {
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 32% 30%, #8fd3ff, #3d7bd6 55%, #163a7a);
+  box-shadow: 0 0 0 1px #0b1220, 0 0 4px #5b9be666;
+  position: relative;
+  flex: none;
+}
+
+.res-planet-icon::after {
+  content: '';
+  position: absolute;
+  left: -3px;
+  right: -3px;
+  top: 50%;
+  height: 3px;
+  border: 1px solid #d9c27a;
+  border-radius: 50%;
+  transform: translateY(-50%) rotate(-22deg);
+}
+
+.rail-l .mat-head {
+  flex-wrap: nowrap;
+}
+
+.rail-l .mat-name {
+  max-width: 7.5em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rail-l .mat-vp {
+  margin-left: auto;
+}
+
+/* 图标化资源收益（科技板/高级板/助推器）与收入小手 */
+.rg-wrap {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  line-height: 1.1;
+}
+
+.rg-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.rg-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  white-space: nowrap;
+}
+
+.rg-icon {
+  width: 15px;
+  height: 15px;
+  object-fit: contain;
+}
+
+.rg-item b {
+  font-weight: 600;
+  color: #e8eefb;
+}
+
+.rg-hand {
+  width: 34px;
+  height: 18px;
+  object-fit: contain;
+  margin-top: -1px;
+}
+
+.tile-reward-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.rg-tag {
+  font-size: 11px;
+  color: #9fb2d4;
+  white-space: nowrap;
+}
+
+.rg-sub {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11px;
+  color: #c9d6ee;
+}
+
+.option-reward {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+
+/* 持有科技片/高级片/助推片的悬停收益浮层 */
+.tile-wrap,
+.tech-stack,
+.side-booster-wrap {
+  position: relative;
+}
+
+.tile-hover-pop {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 0;
+  z-index: 55;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 9px;
+  border-radius: 7px;
+  border: 1px solid #4a6596;
+  background: #0c1424f5;
+  box-shadow: 0 4px 14px #000000aa;
+  font-size: 12px;
+  color: #e8eefb;
+  white-space: nowrap;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity 0.12s ease;
+}
+
+.tile-wrap:hover .tile-hover-pop,
+.tech-stack:hover .tile-hover-pop,
+.side-booster-wrap:hover .tile-hover-pop {
+  opacity: 1;
+  visibility: visible;
+}
+
+/* 焊修智械当轮修补板块（覆盖橙色八边形槽）+ 悬停/点击浮层（族板右侧，不占布局） */
+.mat-tinkering-wrap {
+  display: block;
+  z-index: 20;
+}
+
+.mat-tinkering-tile {
+  display: block;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: none;
+  background: transparent;
+  border-radius: 8px;
+  cursor: default;
+}
+
+.mat-tinkering-tile img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  filter: drop-shadow(0 1px 3px #00000088);
+}
+
+.mat-tinkering-tile.available {
+  cursor: pointer;
+}
+
+.mat-tinkering-tile.available:hover img,
+.mat-tinkering-tile.available:focus-visible img {
+  filter: drop-shadow(0 0 6px #ffd166cc) brightness(1.08);
+}
+
+.mat-tinkering-used {
+  position: absolute;
+  left: 46.4%;
+  top: 64.8%;
+  width: 60%;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  filter: drop-shadow(0 1px 3px #000);
+}
+
+.tink-info-btn {
+  position: absolute;
+  top: 2%;
+  left: 2%;
+  z-index: 22;
+  width: 18px;
+  height: 16px;
+  padding: 0;
+  border-radius: 4px;
+  border: 1px solid #5b9be6;
+  background: #0d1628e6;
+  color: #9fc2ff;
+  font-size: 11px;
+  line-height: 14px;
+  cursor: pointer;
+}
+
+.tink-info-btn.pinned {
+  background: #2a4a7f;
+  color: #fff;
+}
+
+.tink-popover {
+  position: absolute;
+  left: 108%;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 45;
+  width: 300%;
+  min-width: 210px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid #4a6596;
+  background: #0c1424f5;
+  box-shadow: 0 6px 20px #000000aa;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  cursor: default;
+}
+
+.tink-pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: min(1.25vh, 10.5px);
+  color: #dbe6fa;
+}
+
+.tink-pop-close {
+  border: none;
+  background: transparent;
+  color: #9fb2d4;
+  cursor: pointer;
+  font-size: 13px;
+  padding: 0 3px;
+}
+
+.tink-pop-group-title {
+  font-size: min(1.15vh, 10px);
+  color: #8fb0e0;
+  margin-bottom: 2px;
+}
+
+.tink-pop-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.tink-pop-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 3px;
+  border-radius: 5px;
+  border: 1px solid #263656;
+  background: #111a2e;
+  font-size: min(1.1vh, 9.5px);
+  text-align: center;
+}
+
+.tink-pop-item img {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.tink-pop-item.current {
+  border-color: #e0a93e;
+  box-shadow: 0 0 5px #e0a93e55;
+}
+
+.tink-pop-item.used img {
+  filter: grayscale(1) brightness(0.45);
+}
+
+.tink-pop-name {
+  color: #d4def0;
+  margin-top: 1px;
+  line-height: 1.2;
+}
+
+.tink-pop-status {
+  color: #8fb0e0;
+  line-height: 1.2;
+}
+
+.tink-pop-item.current .tink-pop-status { color: #f0c368; font-weight: 700; }
+.tink-pop-item.used .tink-pop-status { color: #e08a84; }
 
 /* 计分板（实图版）：主板整图 + 叠加层；LF 下方再接梯形扩展片。
    高度自适应：栈高 = min(栏宽推得高, flex 分得高)，富余空间留给下方常驻计分表 */
@@ -1136,6 +1710,24 @@ select {
 .sb-final-marker.lead {
   border-color: #ffd700;
   box-shadow: 0 0 6px #ffd700;
+}
+
+.sb-final-marker.me {
+  outline: 1.5px solid #ffffffcc;
+  outline-offset: 1px;
+}
+
+.sb-final-num {
+  position: absolute;
+  top: calc(100% + 2px);
+  left: 50%;
+  transform: translateX(-50%);
+  font-size: clamp(8px, 0.85vw, 13px);
+  font-weight: 700;
+  line-height: 1;
+  color: #ffffff;
+  text-shadow: 0 1px 2px #000, 0 0 3px #000, 0 0 2px #000;
+  pointer-events: none;
 }
 
 /* LF 梯形扩展片 + 第 7 高级板槽 */
@@ -1316,7 +1908,7 @@ select {
   aspect-ratio: 1;
   border-radius: 50%;
   border: 1px solid #101418d9;
-  box-shadow: 0 1px 2px #00000080, inset 0 1px 2px #ffffff40;
+  box-shadow: 0 2px 3px #000000b0, inset 0 1px 2px #ffffff40;
 }
 .mat-res-token.credit {
   background: radial-gradient(circle at 35% 30%, #ffe066, #d9a713 70%, #8a6408);
@@ -2412,13 +3004,13 @@ select {
   margin: 0 auto 2px;
 }
 
-/* 选族宽屏容器（一页铺满不上下翻页）与紧凑顶栏 */
+/* 选族宽屏容器（一页铺满不上下翻页）与紧凑顶栏；27 寸 2K 屏左右铺满 */
 .room-view.draft-room {
-  max-width: 1880px;
+  max-width: 2560px;
   width: 100%;
   height: 100vh;
   box-sizing: border-box;
-  padding: 8px 14px 12px;
+  padding: 8px clamp(10px, 1vw, 26px) 12px;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -2457,33 +3049,50 @@ select {
   color: var(--accent-warm, #e0b92e);
 }
 
-/* 中栏：上方适中尺寸双图预览（族板左 + LF 飞船面板右），下方计分板 + 助推器池 */
+/* 中栏：尽可能放大的双图预览（族板左 + LF 飞船面板右，比例同游戏内左栏）+ 下方四艘飞船 */
 .draft-col-preview {
   background: #0d1424e6;
   border: 1px solid var(--border, #2a3a5f);
   border-radius: 10px;
-  padding: 8px 12px 10px;
+  padding: 10px 14px 12px;
   min-width: 0;
   height: 100%;
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  justify-content: flex-start;
+  gap: 10px;
   overflow: hidden;
 }
 
 .draft-preview-head {
   flex: none;
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 10px;
   flex-wrap: wrap;
-  font-size: 14px;
+  min-height: 34px;
+  font-size: 13px;
 }
 
-.draft-preview-head strong {
+.draft-title {
+  margin: 0;
+  font-size: 17px;
+  white-space: nowrap;
+}
+
+.draft-preview-divider {
+  color: #4d6084;
+}
+
+.draft-preview-head .draft-preview-current {
   font-size: 16px;
   color: #f1f5fd;
+  white-space: nowrap;
+}
+
+.draft-head-start {
+  margin-left: auto;
 }
 
 .draft-preview-owner {
@@ -2496,10 +3105,14 @@ select {
   color: #e08a84;
 }
 
+/* 双图按游戏内比例并排：飞船面板宽 = 版图宽 × 0.1174（占双图总宽 10.506%），高 = 版图宽 × 0.3635 */
 .draft-preview-body {
-  flex: none;
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  margin: 0 auto;
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: center;
   gap: 10px;
 }
@@ -2511,96 +3124,233 @@ select {
 
 .draft-preview-figure.board {
   flex: 1 1 auto;
-  max-width: 380px;
+  min-width: 0;
 }
 
 .draft-preview-figure.ship {
   flex: 0 0 auto;
+  width: calc((100% - 10px) * 0.10506);
+}
+
+/* 支持容器尺寸查询时：按上方剩余宽度与高度共同约束版图尺寸，既尽量放大又不挤压下方飞船与研究板 */
+@supports (width: 1cqw) {
+  .draft-preview-body {
+    container-type: size;
+    --draft-board-w: min(calc((100cqw - 10px) / 1.1174), calc((100cqh - 22px) / 0.6371));
+  }
+  .draft-preview-figure.board {
+    flex: 0 0 auto;
+    width: var(--draft-board-w);
+  }
+  .draft-preview-figure.ship {
+    flex: 0 0 auto;
+    width: calc(var(--draft-board-w) * 0.1174);
+  }
 }
 
 .draft-preview-figure figcaption {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--ink-dim, #8fa3c8);
   margin-bottom: 4px;
   text-align: center;
+  white-space: nowrap;
 }
 
 .draft-preview-figure.board .draft-hover-board {
   display: block;
   width: 100%;
   height: auto;
-  border-radius: 8px;
-}
-
-/* 飞船面板原图 400×1240（宽高比 0.323）：缩小到约 38vh，腾出空间给下方计分板/助推器与右侧大地图 */
-.draft-preview-figure.ship .draft-hover-panel {
-  display: block;
-  height: min(38vh, 400px);
-  width: auto;
-  max-width: 150px;
+  aspect-ratio: 1753 / 1117;
   object-fit: contain;
   border-radius: 8px;
+  background: #090e1a;
+}
+
+.draft-preview-figure img.is-loading {
+  opacity: 0;
+}
+
+.draft-preview-figure img.is-loaded {
+  opacity: 1;
+}
+
+/* 飞船面板原图 400×1240：严格对齐游戏内左栏比例 */
+.draft-preview-figure.ship .draft-hover-panel {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-width: none;
+  aspect-ratio: 400 / 1240;
+  object-fit: contain;
+  border-radius: 6px;
   background: #070b14;
 }
 
-.draft-setup-assets {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 10px;
-}
-
+/* 左下时代计分板：占满左栏矩阵下方全部纵向空间（宽度由可用高度反推，LF 高宽比 ≈ 1.19） */
 .draft-scoring-wrap {
   flex: 1 1 auto;
-  min-width: 0;
   min-height: 0;
-  height: 100%;
   display: flex;
   justify-content: center;
-  align-items: center;
-  overflow: hidden;
+  align-items: flex-end;
 }
 
 .draft-scoring-wrap .scoreboard-board {
-  width: 100%;
-  height: 100%;
-  max-width: 290px;
-  max-height: 100%;
+  flex: none;
+  width: min(100%, max(200px, calc((100vh - 466px) / 1.189)));
+  height: auto;
+  max-width: none;
+  margin: 0 auto;
 }
 
+.draft-panel[data-lf='0'] .draft-scoring-wrap .scoreboard-board {
+  width: min(100%, max(200px, calc((100vh - 390px) / 0.982)));
+}
+
+.draft-col-left:has(.draft-bid-form) .draft-scoring-wrap .scoreboard-board {
+  width: min(100%, max(180px, calc((100vh - 520px) / 1.189)));
+}
+
+/* 右栏下方整宽助推器池（放大） */
 .draft-boosters {
   flex: 0 0 auto;
+  min-width: 0;
+  width: 100%;
   display: flex;
   justify-content: center;
 }
 
 .draft-boosters .boosters-strip {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 10px 12px 12px;
   align-items: center;
   background: #0b1322;
+  border-radius: 10px;
+}
+
+.draft-boosters .boosters-label {
+  font-size: 13px;
 }
 
 .draft-boosters .boosters-row {
   flex-wrap: wrap;
   height: auto;
-  max-width: 248px;
+  width: 100%;
+  max-width: none;
   justify-content: center;
-  gap: 4px;
+  gap: clamp(4px, 0.45vw, 10px);
 }
 
 .draft-boosters .booster-tile {
-  width: 32px;
-  height: 94px;
+  width: clamp(38px, 3.35vw, 76px);
+  height: auto;
+  aspect-ratio: 102 / 298;
 }
 
-/* 右栏：顺位 + 整列大地图预览 */
+/* 中栏下方左右两列：左列四艘飞船等分撑满整列高度，右列嵌入完整实图研究板 */
+.draft-mid-bottom {
+  flex: none;
+  width: 100%;
+  min-width: 0;
+  display: flex;
+  align-items: stretch;
+  gap: 12px;
+}
+
+.draft-sub-label {
+  flex: none;
+  font-size: 12px;
+  color: #8fb0e0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.draft-fleet {
+  flex: 0 1 41%;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.draft-fleet .fleet-panel {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.draft-fleet .fleet-cards {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.draft-fleet .ship-card {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+}
+
+.draft-fleet .ship-board {
+  width: 100%;
+}
+
+.draft-research {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.draft-research .research-board {
+  flex: none;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 4px;
+  gap: 4px;
+}
+
+.draft-ext-adv {
+  margin: 0;
+  font-size: 11px;
+  color: #c9d6ee;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.draft-fleet .ship-card {
+  border-radius: 6px;
+}
+
+.draft-fleet .ship-explore {
+  display: none;
+}
+
+.draft-fleet .tile-img.fed.gold {
+  width: clamp(14px, 8.5%, 30px);
+  height: auto;
+}
+
+.draft-fleet .ship-zoom-content .tile-img.fed.gold {
+  width: 68px;
+}
+
+/* 右栏：顺位 + 偏上扁宽地图预览 + 下方助推器池 */
 .draft-col-info {
   height: 100%;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
   min-width: 0;
 }
 
@@ -2628,13 +3378,19 @@ select {
 }
 
 .draft-info-map {
-  flex: 1;
-  min-height: 0;
+  flex: 1 1 auto;
   height: auto;
+  min-height: 0;
+  width: 100%;
   border: 1px solid var(--border, #2a3a5f);
-  border-radius: 8px;
+  border-radius: 10px;
   overflow: hidden;
   display: flex;
+  background: #0a101d;
+}
+
+.draft-boosters {
+  margin-top: auto;
 }
 
 /* 最近行动行（版图正上方一行小字 + 右侧「全部 ›」入口） */
@@ -2975,7 +3731,7 @@ select {
   background: #2a2313;
 }
 
-/* draft（种族选取）宽屏三栏：左种族矩阵与确认条 / 中双图预览+计分+助推器 / 右顺位+整列大地图 */
+/* draft 宽屏三栏：左母星矩阵+左下计分板 / 中大图预览+四飞船 / 右顺位+扁宽地图+大助推器池 */
 .draft-panel.draft-wide {
   flex: 1;
   min-height: 0;
@@ -2984,23 +3740,41 @@ select {
   margin: 0;
   padding: 0;
   display: grid;
-  grid-template-columns: minmax(280px, 325px) minmax(450px, 550px) minmax(0, 1fr);
-  gap: 12px;
-  align-items: start;
+  grid-template-columns: clamp(360px, calc(84.2vh - 390px), 840px) minmax(0, 1.28fr) minmax(0, 1fr);
+  gap: clamp(10px, 0.75vw, 18px);
+  align-items: stretch;
 }
 
 .draft-col-left {
   display: flex;
   flex-direction: column;
+  justify-content: space-between;
   gap: 8px;
   min-width: 0;
-  max-height: 100%;
-  overflow-y: auto;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.draft-left-top {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.draft-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-height: 24px;
 }
 
 .draft-head h2 {
-  margin: 0 0 4px;
-  font-size: 18px;
+  margin: 0;
+  font-size: 17px;
+  white-space: nowrap;
 }
 
 .draft-turn-hint {
@@ -3020,27 +3794,66 @@ select {
   font-weight: 600;
 }
 
+/* 一行一种母星：左母星圆图 + 右侧两个并排种族方块 */
 .draft-grid {
   list-style: none;
   margin: 0;
   padding: 0;
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.draft-planet-row {
+  display: flex;
+  align-items: center;
   gap: 7px;
+  min-width: 0;
+}
+
+.draft-row-planet {
+  flex: none;
+  width: clamp(21px, 2.9vh, 32px);
+  height: clamp(21px, 2.9vh, 32px);
+  border-radius: 50%;
+  background-repeat: no-repeat;
+  box-shadow: 0 0 0 1px #34466b, 0 0 8px #00000088;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.draft-row-planet img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.draft-row-factions {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
 }
 
 .draft-faction {
   width: 100%;
+  min-width: 0;
+  min-height: clamp(28px, 3.6vh, 38px);
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
   align-items: center;
-  gap: 3px;
-  padding: 6px 4px;
+  gap: 6px;
+  padding: 2px 6px;
   background: var(--panel-bg, #141c2c);
-  border: 2px solid var(--border, #2c3a58);
+  border: 1.5px solid var(--border, #2c3a58);
   border-radius: 8px;
   cursor: pointer;
   color: inherit;
+  text-align: left;
   transition: border-color 0.12s ease, box-shadow 0.12s ease;
 }
 
@@ -3051,7 +3864,7 @@ select {
 
 .draft-faction.pending {
   border-color: #e0a93e;
-  box-shadow: 0 0 0 2px #e0a93e66;
+  box-shadow: 0 0 0 2px #e0a93e55;
 }
 
 .draft-faction.disabled {
@@ -3064,19 +3877,72 @@ select {
 
 .draft-faction.held {
   opacity: 1;
+  background: #182238;
 }
 
-.draft-faction-img {
-  width: 56px;
-  height: 56px;
-  object-fit: cover;
-  border-radius: 6px;
+.draft-radio {
+  flex: none;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  border: 2px solid #5a6d92;
+  background: transparent;
+  box-sizing: border-box;
+}
+
+.draft-radio.on {
+  box-shadow: 0 0 6px #ffffff44;
+}
+
+/* 从 factions/<id>.jpg（392×167）左侧椭圆（x:9..145, y:9..145）裁出母星+角色小圆头像 */
+.draft-faction-avatar {
+  flex: none;
+  width: clamp(20px, 2.8vh, 30px);
+  height: clamp(20px, 2.8vh, 30px);
+  border-radius: 50%;
+  overflow: hidden;
+  position: relative;
+  background: #05080f;
+  box-shadow: 0 0 0 1px #3a4a6b;
+}
+
+.draft-faction-avatar img {
+  position: absolute;
+  max-width: none;
+  width: 288.24%;
+  height: auto;
+  left: -6.62%;
+  top: -6.62%;
+}
+
+.draft-faction-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
 }
 
 .draft-faction-name {
-  font-size: 12px;
+  font-size: clamp(11px, 1.4vh, 13px);
   font-weight: 600;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.draft-ai-tag {
+  flex: none;
+  font-style: normal;
+  font-size: 10px;
+  line-height: 14px;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: #26375c;
+  color: #a9c8ff;
 }
 
 .draft-faction-holder,
@@ -3099,23 +3965,35 @@ select {
 }
 
 .draft-pick-bar {
+  margin-left: auto;
   display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 10px 12px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 3px 5px 3px 10px;
   border: 1px solid #e0a93e;
   border-radius: 8px;
-  background: #1c170bcc;
+  background: #1c170be6;
   font-size: 13px;
 }
 
-.draft-pick-bar-actions {
-  display: flex;
-  gap: 8px;
+.draft-pick-bar-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.draft-pick-bar-actions .btn-primary {
-  flex: 1;
+.draft-pick-bar-actions {
+  flex: none;
+  display: flex;
+  gap: 6px;
+}
+
+.draft-pick-bar-actions .btn-primary,
+.draft-pick-bar-actions .btn-ghost {
+  padding: 4px 12px;
+  font-size: 13px;
 }
 
 .draft-bid-form {
@@ -3123,7 +4001,7 @@ select {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
-  padding: 10px 12px;
+  padding: 8px 10px;
   border: 1px solid var(--border, #2c3a58);
   border-radius: 8px;
   font-size: 13px;
@@ -3136,8 +4014,8 @@ select {
 .draft-summary {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 10px 12px;
+  gap: 8px;
+  padding: 8px 10px;
   border: 1px solid var(--border, #2a3a5f);
   border-radius: 8px;
   background: var(--bg-panel);
@@ -3148,48 +4026,57 @@ select {
   margin: 0;
   padding: 0;
   display: flex;
-  flex-direction: column;
-  gap: 4px;
+  flex-direction: row;
+  flex-wrap: wrap;
+  gap: 4px 14px;
   font-size: 13px;
 }
 
-@media (max-width: 1360px) {
+@media (max-width: 1500px) and (min-width: 1181px) {
+  .draft-panel.draft-wide {
+    grid-template-columns: clamp(340px, calc(84.2vh - 380px), 470px) minmax(0, 1.2fr) minmax(0, 1fr);
+  }
+  .draft-faction {
+    padding: 3px 5px;
+    gap: 5px;
+  }
+  .draft-planet-row {
+    gap: 6px;
+  }
+}
+
+@media (max-width: 1180px) {
   .room-view.draft-room {
     height: auto;
     overflow: visible;
   }
   .draft-panel.draft-wide {
-    grid-template-columns: minmax(270px, 320px) minmax(0, 1fr);
+    grid-template-columns: minmax(320px, 360px) minmax(0, 1fr);
     height: auto;
   }
+  .draft-col-left,
   .draft-col-preview,
   .draft-col-info {
     height: auto;
+  }
+  .draft-scoring-wrap .scoreboard-board {
+    width: 100%;
   }
   .draft-col-info {
     grid-column: 1 / -1;
   }
   .draft-info-map {
-    height: 68vh;
+    height: 58vh;
     flex: none;
   }
 }
 
 @media (max-width: 860px) {
-  .draft-panel.draft-wide,
-  .draft-col-info {
+  .draft-panel.draft-wide {
     grid-template-columns: 1fr;
   }
-  .draft-setup-assets {
-    flex-direction: column;
-  }
   .draft-preview-body {
-    flex-direction: column;
-    align-items: center;
-  }
-  .draft-preview-figure.ship .draft-hover-panel {
-    height: auto;
-    max-width: 200px;
+    max-width: 100%;
   }
 }
 

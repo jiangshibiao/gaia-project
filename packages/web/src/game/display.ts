@@ -72,7 +72,7 @@ export function factionName(id: FactionId): string {
 /** 族色 → 展示用 hex（官方 7 色 + LF 粉/青）。 */
 export const FACTION_COLOR_HEX: Record<string, string> = {
   blue: '#3d7bd6',
-  yellow: '#e0b92e',
+  yellow: '#f5d914',
   brown: '#8a5a35',
   red: '#cf4444',
   orange: '#e07b2a',
@@ -179,7 +179,7 @@ export function federationTokenName(id: FederationTokenId): string {
       parts.push('免费建矿（3 免费步）');
       break;
     case 'power-tokens-bowl3':
-      parts.push('2 能量标记直入 III 区');
+      parts.push('2 魔力豆直入 III 区');
       break;
     default:
       break;
@@ -191,7 +191,7 @@ export function federationTokenName(id: FederationTokenId): string {
 // 资源/奖励格式化
 // ---------------------------------------------------------------------------
 
-/** 紧凑资源文案：1 矿 / 2 币 / 1 知 / 1Q / 3 分 / 充能 2 / 1 能量标记 / 1 盖亚形成器。 */
+/** 紧凑资源文案：1 矿 / 2 币 / 1 知 / 1Q / 3 分 / 充能 2 / 1 魔力豆 / 1 盖亚形成器。 */
 export function formatGain(g: ResourceGain): string {
   const parts: string[] = [];
   if (g.ore !== undefined) parts.push(`${g.ore} 矿`);
@@ -200,7 +200,7 @@ export function formatGain(g: ResourceGain): string {
   if (g.qic !== undefined) parts.push(`${g.qic}Q`);
   if (g.vp !== undefined) parts.push(`${g.vp} 分`);
   if (g.chargePower !== undefined) parts.push(`充能 ${g.chargePower}`);
-  if (g.powerToken !== undefined) parts.push(`${g.powerToken} 能量标记`);
+  if (g.powerToken !== undefined) parts.push(`${g.powerToken} 魔力豆`);
   if (g.gaiaformer !== undefined) parts.push(`${g.gaiaformer} 盖亚形成器`);
   return parts.join('+');
 }
@@ -250,12 +250,12 @@ export function conversionLabel(id: FreeConversionId): string {
   if (c.knowledge !== undefined) costParts.push(`${c.knowledge} 知`);
   if (c.qic !== undefined) costParts.push(`${c.qic}Q`);
   if (c.gaiaformer !== undefined) costParts.push('1 盖亚形成器');
-  if (c.powerTokenFromBowl3 !== undefined) costParts.push('III 区 1 能量标记');
+  if (c.powerTokenFromBowl3 !== undefined) costParts.push('III 区 1 魔力豆');
   return `${costParts.join('+')} → ${formatGain(def.gain)}`;
 }
 
 export const SPECIAL_ACTION_ZH: Record<SpecialActionId, string> = {
-  tech9: '充能 4 能量（科技板）',
+  tech9: '充能 4 魔力（科技板）',
   advtech3: '+1Q+5 币（高级板）',
   advtech11: '+3 矿（高级板）',
   advtech13: '+3 知（高级板）',
@@ -353,15 +353,19 @@ export function describeAction(action: Action): string {
       if (action.hex !== undefined) s += `，放置失落星球 @${action.hex}`;
       return s;
     }
-    case 'power-action':
-      return `充能行动：${boardActionLabel(action.action)}`;
+    case 'power-action': {
+      const hex = action.payload?.hex;
+      return `充能行动：${boardActionLabel(action.action)}${hex !== undefined ? ` @${hex}` : ''}`;
+    }
     case 'qic-action':
       return `QIC 行动：${boardActionLabel(action.action)}`;
     case 'special-action': {
       // 射程加成用于探索飞船（gleens-range/booster5/ship-range3 的 ship 目标）：点名目的船
       const targetShip = action.payload?.ship;
+      const hex = action.payload?.hex;
       const s = `特殊行动：${specialActionLabel(action.action)}`;
-      return targetShip !== undefined ? `${s} → 探索「${shipName(targetShip)}」` : s;
+      if (targetShip !== undefined) return `${s} → 探索「${shipName(targetShip)}」`;
+      return hex !== undefined ? `${s} @${hex}` : s;
     }
     case 'ship-action': {
       const s = `飞船行动（${shipName(action.ship)}）：${shipActionLabel(action.action)}`;
@@ -383,9 +387,9 @@ export function describeAction(action: Action): string {
     case 'choose-booster':
       return `选择起始助推器「${boosterName(action.booster)}」`;
     case 'charge':
-      return ['接受充能', action.brainstoneFirst && '同区先移脑石', action.tokenAfterCharge && '充能后拿豆'].filter(Boolean).join(' · ');
+      return ['接受充能', action.brainstoneFirst && '同区先移利爪脑石', action.tokenAfterCharge && '充能后拿豆'].filter(Boolean).join(' · ');
     case 'brainstone-charge':
-      return `充能后脑石在 ${POWER_AREA_NAMES[action.destination]} 区`;
+      return `充能后利爪脑石在 ${POWER_AREA_NAMES[action.destination]} 区`;
     case 'decline-charge':
       return '放弃充能';
     case 'itars-gaia-tech':

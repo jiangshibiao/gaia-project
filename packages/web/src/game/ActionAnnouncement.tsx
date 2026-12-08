@@ -1,21 +1,23 @@
 /**
  * 星图行动播报条（参照 ../BrassBirmingham 聚光灯舞台）：
- * - 实时主行动逐条入队串行播放（AI 默认 4s、真人默认 2.4s、轮次切换 2.6s），
- *   同帧连发的 AI 行动不会因 React 合并渲染而丢播报；队列积压超过 4 条时丢弃最旧待播项；
+ * - AI 与真人主行动均实时播报（默认均最长悬停 5s，轮次切换 2.6s）；
+ * - 真人落子（点【完成】前）立即上屏悬停，不被旧 AI 播报排队拖延；真人紧接着的下一动
+ *   立即替换当前悬停；
+ * - 真人撤销（snapshot seq 回退、日志截断）时立即取消被撤行动的悬停与队列，改播
+ *   「撤回：××」（同样最长悬停 5s，若立即做下一动则直接切到下一动）；
  * - 免费兑换/烧脑/充能响应/confirm-turn 属主行动附属步骤，不单独刷屏；
- * - 首屏/重连收到大段历史日志时自动快进，不重播整局历史；undo 使 seq 回退时裁剪未播项；
+ * - 首屏/重连收到大段历史日志时自动快进，不重播整局历史；AI 队列积压超过 4 条时丢弃最旧项；
  * - ai_thinking 中的 AI 座位在播报条上方持续显示「思考中…」。
  */
 import { useEffect, useRef, useState } from 'react';
 import type { CSSProperties, ReactElement } from 'react';
-import { FACTIONS } from '@gaia/engine';
 import type { Action, PlayerIndex } from '@gaia/engine';
 import type { FilteredState } from '@gaia/protocol';
-import { describeAction, factionName } from './display';
+import { describeAction, factionName, playerColor as seatHexColor } from './display';
 import type { LogEntry } from './store';
 
 export const AI_ANNOUNCE_MS = 5000;
-export const HUMAN_ANNOUNCE_MS = 2400;
+export const HUMAN_ANNOUNCE_MS = 5000;
 export const ROUND_ANNOUNCE_MS = 2600;
 
 const SILENT_TYPES: ReadonlySet<Action['type']> = new Set([
@@ -30,7 +32,9 @@ const SILENT_TYPES: ReadonlySet<Action['type']> = new Set([
 
 interface StageItem {
   id: string;
-  kind: 'action' | 'round';
+  kind: 'action' | 'round' | 'undo';
+  /** 行动落库 seq（round 为 -1；undo 为被撤回主行动的 seq）。 */
+  seq: number;
   player: PlayerIndex | null;
   ai: boolean;
   text: string;
@@ -45,8 +49,6 @@ export interface ActionAnnouncementProps {
   /** 座位是否 AI（看 room.seats；为 undefined 时回退按日志 reason !== undefined 判定）。 */
   aiSeats: readonly (boolean | undefined)[];
   thinkingSeats: readonly PlayerIndex[];
-  /** 撤销条显示时上移，停在撤销条正上方。 */
-  aboveUndo?: boolean;
   aiDurationMs?: number;
   humanDurationMs?: number;
 }
@@ -61,11 +63,6 @@ function playerLabel(
   return faction !== undefined ? `${nick}（${factionName(faction)}）` : nick;
 }
 
-function playerColor(state: FilteredState, seat: PlayerIndex): string {
-  const faction = state.players[seat]?.faction;
-  return faction !== undefined ? (FACTIONS[faction]?.color ?? '#7ea6e8') : '#7ea6e8';
-}
-
 export function ActionAnnouncement({
   state,
   seq,
@@ -73,7 +70,6 @@ export function ActionAnnouncement({
   nicknames,
   aiSeats,
   thinkingSeats,
-  aboveUndo = false,
   aiDurationMs = AI_ANNOUNCE_MS,
   humanDurationMs = HUMAN_ANNOUNCE_MS,
 }: ActionAnnouncementProps): ReactElement | null {
@@ -83,6 +79,9 @@ export function ActionAnnouncement({
   const consumedSeqRef = useRef(-1);
   const hydratedRef = useRef(false);
   const prevRoundRef = useRef<{ phase: FilteredState['phase']; round: number } | null>(null);
+  const prevSeqRef = useRef<number | null>(null);
+  const prevLogRef = useRef<readonly LogEntry[]>([]);
+  const undoSeqRef = useRef(0);
 
   const setStageBoth = (item: StageItem | null): void => {
     stageRef.current = item;
@@ -107,10 +106,11 @@ export function ActionAnnouncement({
   }, [stage]);
 
   useEffect(() => {
-    if (seq < consumedSeqRef.current) {
-      consumedSeqRef.current = seq - 1;
-      queueRef.current = queueRef.current.filter((item) => !item.id.startsWith('a:') || Number(item.id.slice(2)) < seq);
-    }
+    const prevSeq = prevSeqRef.current;
+    const prevLog = prevLogRef.current;
+    prevSeqRef.current = seq;
+    prevLogRef.current = log;
+
     if (!hydratedRef.current) {
       hydratedRef.current = true;
       // 重连/恢复收到的全量历史日志不重播；仅开局前两手（setup）照常播报
@@ -119,21 +119,55 @@ export function ActionAnnouncement({
         return;
       }
     }
+
+    // 撤销检测：snapshot seq 回退（或日志截断）→ 取消被撤行动的悬停与待播队列，播报「撤回」
+    const truncated = (prevSeq !== null && seq < prevSeq) || log.length < prevLog.length;
+    if (truncated) {
+      const removed = prevLog.filter((e) => e.seq >= seq || !log.some((x) => x.seq === e.seq));
+      queueRef.current = [];
+      if (stageRef.current !== null && (stageRef.current.kind === 'undo' || stageRef.current.seq >= seq)) {
+        setStageBoth(null);
+      }
+      consumedSeqRef.current = seq - 1;
+      const target = removed.find((e) => !SILENT_TYPES.has(e.action.type)) ?? removed[0];
+      if (target !== undefined) {
+        const ai = aiSeats[target.player] ?? target.reason !== undefined;
+        undoSeqRef.current += 1;
+        setStageBoth({
+          id: `u:${target.seq}:${undoSeqRef.current}`,
+          kind: 'undo',
+          seq: target.seq,
+          player: target.player,
+          ai,
+          text: `撤回：${describeAction(target.action)}`,
+          durationMs: Math.min(5000, humanDurationMs),
+        });
+      }
+      return;
+    }
+
     for (const entry of log) {
       if (entry.seq <= consumedSeqRef.current) continue;
       consumedSeqRef.current = entry.seq;
       if (SILENT_TYPES.has(entry.action.type)) continue;
       const ai = aiSeats[entry.player] ?? entry.reason !== undefined;
-      pushStage({
+      const item: StageItem = {
         id: `a:${entry.seq}`,
         kind: 'action',
+        seq: entry.seq,
         player: entry.player,
         ai,
         text: describeAction(entry.action),
-        durationMs: ai ? aiDurationMs : humanDurationMs,
-      });
+        durationMs: Math.min(5000, ai ? aiDurationMs : humanDurationMs),
+      };
+      if (!ai) {
+        // 真人主行动立即上屏（完成回合前即开始悬停；若紧接下一动则直接切到下一动）
+        setStageBoth(item);
+      } else {
+        pushStage(item);
+      }
     }
-    // pushStage 直接写 ref/状态，无需把函数列为依赖
+    // setStageBoth/pushStage 直接写 ref/状态，无需列为依赖
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [log, seq, aiSeats, aiDurationMs, humanDurationMs]);
 
@@ -145,6 +179,7 @@ export function ActionAnnouncement({
       pushStage({
         id: `r:${state.round}`,
         kind: 'round',
+        seq: -1,
         player: null,
         ai: false,
         text: `第 ${state.round} / 6 轮开始`,
@@ -158,10 +193,10 @@ export function ActionAnnouncement({
   if (stage === null && thinking === undefined) return null;
 
   return (
-    <div className={`action-announce-stack${aboveUndo ? ' above-undo' : ''}`} data-testid="action-announce-stack">
+    <div className="action-announce-stack" data-testid="action-announce-stack">
       {thinking !== undefined ? (
         <div className="action-announce thinking" data-testid="ai-thinking-banner">
-          <span className="announce-pulse" style={{ background: playerColor(state, thinking) }} aria-hidden="true" />
+          <span className="announce-pulse" style={{ background: seatHexColor(state, thinking) }} aria-hidden="true" />
           <span>
             {playerLabel(state, nicknames, thinking)} 思考中…
           </span>
@@ -171,13 +206,13 @@ export function ActionAnnouncement({
         <div
           key={stage.id}
           className={`action-announce ${stage.kind}${stage.ai ? ' ai' : ''}`}
-          data-testid={stage.kind === 'round' ? 'round-announce' : 'action-announce'}
+          data-testid={stage.kind === 'round' ? 'round-announce' : stage.kind === 'undo' ? 'undo-announce' : 'action-announce'}
           style={{ '--announce-ms': `${stage.durationMs}ms` } as CSSProperties}
         >
           {stage.player !== null ? (
             <span
               className="announce-dot"
-              style={{ background: playerColor(state, stage.player) }}
+              style={{ background: seatHexColor(state, stage.player) }}
               aria-hidden="true"
             />
           ) : null}

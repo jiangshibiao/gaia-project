@@ -24,10 +24,12 @@ import {
   advTechTileImage,
   artifactImage,
   buildingImage,
+  buildingImageTrimmed,
   factionImage,
   federationTokenImage,
   markerImage,
   techTileImage,
+  tinkeringTileImage,
 } from '../assets';
 import {
   BRAINSTONE_WIDTH,
@@ -49,8 +51,10 @@ import {
   planetName,
   playerColor,
   techTileName,
+  tinkeringName,
   trackName,
 } from './display';
+import { TileRewardSummary } from './ResourceGainIcons';
 import type { LogEntry } from './store';
 
 const TRACK_ORDER: readonly ResearchTrack[] = ['terra', 'nav', 'int', 'gaia', 'eco', 'sci'];
@@ -231,7 +235,7 @@ export function PlayerMat({ state, playerIdx, nickname, isMe, thinking, active, 
           <img className="marker-icon" src={markerImage('Ores')} alt="矿" />
           {p.resources.ore}
         </span>
-        <span title="信用">
+        <span title="信用点">
           <img className="marker-icon" src={markerImage('Credits')} alt="币" />
           {p.resources.credits}
         </span>
@@ -242,6 +246,30 @@ export function PlayerMat({ state, playerIdx, nickname, isMe, thinking, active, 
         <span title="QIC">
           <img className="marker-icon" src={markerImage('Qic')} alt="Q" />
           {p.resources.qic}
+        </span>
+        <span className="res-pw" title="魔力 I / II / III 区">
+          <img className="marker-icon" src={markerImage('Power')} alt="魔" />
+          {p.power.bowl1}/{p.power.bowl2}/{p.power.bowl3}
+        </span>
+        <span
+          className="res-gf"
+          title={`盖亚形成器：可用 ${p.gaiaformers.available} / 已解锁 ${p.gaiaformers.total}${p.gaiaformers.inGaia > 0 ? `（${p.gaiaformers.inGaia} 个转化中）` : ''}${p.gaiaformers.lost > 0 ? `（${p.gaiaformers.lost} 个已用于小行星）` : ''}`}
+        >
+          <img
+            className="marker-icon gf-icon"
+            src={buildingImageTrimmed('gf', color)}
+            style={BUILDING_COLOR_FILTER[color] !== undefined ? { filter: BUILDING_COLOR_FILTER[color] } : undefined}
+            alt="盖亚机"
+          />
+          {p.gaiaformers.available}/{p.gaiaformers.total}
+        </span>
+        <span
+          className="res-planets"
+          data-testid={`res-planets-${playerIdx}`}
+          title={`已殖民 ${p.colonizedPlanetTypes.length} 种星球类型（含圣器视作殖民类型）：${p.colonizedPlanetTypes.map(planetName).join('、')}`}
+        >
+          <span className="res-planet-icon" aria-hidden="true" />
+          {p.colonizedPlanetTypes.length}
         </span>
         {/* 科技轨道高度（右对齐） */}
         <span className="mat-research-inline">
@@ -375,6 +403,9 @@ export function TechBoosterStrip({ state, playerIdx, flashTileIds = [], onSpecia
                     title="充能 4 魔力：本轮已用"
                   />
                 ) : null}
+                <span className="tile-hover-pop">
+                  <TileRewardSummary kind="tech" id={item.id} />
+                </span>
               </span>
             );
           }
@@ -408,6 +439,9 @@ export function TechBoosterStrip({ state, playerIdx, flashTileIds = [], onSpecia
                     title="特殊行动：本轮已用"
                   />
                 ) : null}
+                <span className="tile-hover-pop">
+                  <TileRewardSummary kind="adv" id={adv.id} />
+                </span>
               </span>
             );
           }
@@ -487,6 +521,8 @@ function FactionBoard({
   const cal = factionCalibration(faction);
   const filter = BUILDING_COLOR_FILTER[color];
   const pw = p.power;
+  const [tinkHover, setTinkHover] = useState(false);
+  const [tinkPinned, setTinkPinned] = useState(false);
 
   const slotsOf = (b: keyof BuildingSupply): readonly RelPoint[] => {
     switch (b) {
@@ -549,8 +585,8 @@ function FactionBoard({
               <img
                 className="mat-brainstone"
                 src={markerImage('Brainstone')}
-                alt="脑石"
-                title="脑石"
+                alt="利爪脑石"
+                title="利爪脑石：利爪族专属大魔力豆，在 III 区花费时抵 3 魔力"
                 data-testid={`mat-brainstone-${playerIdx}`}
                 style={{
                   ...at({ x: center.x + cal.brainstoneOffset.x, y: center.y + cal.brainstoneOffset.y }),
@@ -606,8 +642,9 @@ function FactionBoard({
       ) : null}
 
       {/* 星际要塞（PI）特殊行动：已建成未用 → 热区可点（与「特殊行动」按钮同效）；
-          本轮已用 → 在原槽位盖 action token（moweyds-ring/ambas-swap/firaks-down/ivits-sp/tinkeroids-tile） */}
-      {p.buildings.pi === 0 ? (
+          本轮已用 → 在原槽位盖 action token（moweyds-ring/ambas-swap/firaks-down/ivits-sp）；
+          tinkeroids 的能力入口与盖片统一在右侧修补板块八边形上，不在左侧 PI 槽重复渲染 */}
+      {p.buildings.pi === 0 && faction !== 'tinkeroids' ? (
         (() => {
           const piSpecial = PI_SPECIAL_ACTION[faction];
           const piUsed =
@@ -642,6 +679,94 @@ function FactionBoard({
         })()
       ) : null}
 
+      {/* 焊修智械：当轮修补板块覆盖在族板橙色八边形槽上；悬停或点左上角「▦」在族板右侧浮出全部 6 块及已用状态（不占布局） */}
+      {faction === 'tinkeroids' && cal.tinkeringSlot !== undefined ? (
+        (() => {
+          const tile = p.tinkering.current;
+          const used = p.roundAbilityUsed.includes('tinkeroids-tile');
+          const canUse = tile !== null && p.buildings.pi === 0 && !used && specialAvailable === true && onSpecialTile !== undefined;
+          const popOpen = tinkHover || tinkPinned;
+          return (
+            <span
+              className="mat-tinkering-wrap overlay"
+              style={{ ...at(cal.tinkeringSlot), width: '13.4%', aspectRatio: '250 / 225' }}
+              onMouseEnter={() => setTinkHover(true)}
+              onMouseLeave={() => setTinkHover(false)}
+            >
+              {tile !== null ? (
+                <button
+                  type="button"
+                  className={`mat-tinkering-tile${canUse ? ' available' : ''}`}
+                  data-testid={`mat-tinkering-tile-${playerIdx}`}
+                  disabled={!canUse}
+                  title={`本轮修补板块：${tinkeringName(tile)}${p.buildings.pi === 0 ? (used ? '（本轮已用）' : '（点击使用行动；悬停查看全部板块）') : '（悬停查看全部板块）'}`}
+                  onClick={canUse ? () => onSpecialTile('tinkeroids-tile') : undefined}
+                >
+                  <img src={tinkeringTileImage(tile)} alt={tinkeringName(tile)} />
+                </button>
+              ) : null}
+              {p.buildings.pi === 0 && used ? (
+                <img
+                  className="mat-tinkering-used"
+                  src={ACTION_TOKEN_IMAGE}
+                  alt="已用"
+                  title="修补板块行动：本轮已用"
+                  data-testid={`mat-pi-used-${playerIdx}`}
+                />
+              ) : null}
+              <button
+                type="button"
+                className={`tink-info-btn${tinkPinned ? ' pinned' : ''}`}
+                data-testid={`tink-info-${playerIdx}`}
+                title="查看全部 6 块修补板块与使用状态"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setTinkPinned((v) => !v);
+                }}
+              >
+                ▦
+              </button>
+              {popOpen ? (
+                <div className="tink-popover" data-testid={`tink-popover-${playerIdx}`} onClick={(e) => e.stopPropagation()}>
+                  <header className="tink-pop-head">
+                    <strong>修补板块（每块整局限用一次）</strong>
+                    {tinkPinned ? (
+                      <button type="button" className="tink-pop-close" onClick={() => setTinkPinned(false)} aria-label="收起">×</button>
+                    ) : null}
+                  </header>
+                  {(['early', 'late'] as const).map((grp) => (
+                    <div key={grp} className="tink-pop-group">
+                      <div className="tink-pop-group-title">{grp === 'early' ? '第 1–3 轮' : '第 4–6 轮'}</div>
+                      <div className="tink-pop-row">
+                        {(['tink1', 'tink2', 'tink3', 'tink4', 'tink5', 'tink6'] as const)
+                          .filter((id) => (grp === 'early' ? id <= 'tink3' : id >= 'tink4'))
+                          .map((id) => {
+                            const isCurrent = p.tinkering.current === id;
+                            const isUsed = !isCurrent && !p.tinkering.pool.includes(id);
+                            const status = isCurrent ? '本轮' : isUsed ? '已用' : '可用';
+                            return (
+                              <div
+                                key={id}
+                                className={`tink-pop-item${isCurrent ? ' current' : ''}${isUsed ? ' used' : ''}`}
+                                data-testid={`tink-pop-${id}-${playerIdx}`}
+                                data-status={isCurrent ? 'current' : isUsed ? 'used' : 'available'}
+                              >
+                                <img src={tinkeringTileImage(id)} alt={tinkeringName(id)} />
+                                <span className="tink-pop-name">{tinkeringName(id)}</span>
+                                <span className="tink-pop-status">{status}</span>
+                              </div>
+                            );
+                          })}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : null}
+            </span>
+          );
+        })()
+      ) : null}
+
       {/* 资源轨实体风 token：黄钱×2（先推满 15 再推第二条）、白矿×1、蓝知×1，
           横向严格对齐凹槽圆心；同格多枚在格内纵向微叠缩小，不压竖直分隔线 */}
       {cal.resourceTrack !== undefined
@@ -649,7 +774,7 @@ function FactionBoard({
             <span
               key={t.key}
               className={`mat-res-token ${t.kind}`}
-              style={{ ...at({ x: t.x, y: t.y }), width: `${(t.width * 100).toFixed(2)}%` }}
+              style={{ ...at({ x: t.x, y: t.y }), width: `${(t.width * 100).toFixed(2)}%`, zIndex: t.zIndex }}
               title={t.label}
               data-testid={`mat-res-${t.key}-${playerIdx}`}
             />
@@ -789,7 +914,7 @@ function LegacyBoard({ p, playerIdx, color }: { p: PlayerState; playerIdx: Playe
           <span key={bowl} className={`power-bowl ${bowl}`} title={BOWL_TITLE[bowl]}>
             {bowl === 'gaia' ? 'G' : bowl.replace('bowl', '')}:{pw[bowl]}
             {pw.brainstone === bowl ? (
-              <img className="marker-icon brainstone" src={markerImage('Brainstone')} alt="脑石" title="脑石" />
+              <img className="marker-icon brainstone" src={markerImage('Brainstone')} alt="利爪脑石" title="利爪脑石：利爪族专属大魔力豆，在 III 区花费时抵 3 魔力" />
             ) : null}
           </span>
         ))}

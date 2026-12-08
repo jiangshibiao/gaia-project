@@ -96,33 +96,48 @@ export function ScoreboardBoard({ state, nicknames, seat, activeField, activeOpt
           );
         })}
 
-        {/* 终局实时进度：绿轨上按 count 放玩家色点（0..10 截断；同 count 纵向错开） */}
+        {/* 终局实时进度：绿轨上按 count 放玩家色点（0..10 截断；同 count 在列内横向并排错开 + 下方标注数字，互不遮挡） */}
         <div className="finals-progress" data-testid="finals-progress">
           {board.finalScoring.map((tileId, row) => {
             const track = SB_FINAL_ROWS[row];
             if (track === undefined) return null;
             const counts = finalCounts(state, tileId);
             const max = Math.max(...counts);
+            const tieGroups = new Map<number, number[]>();
+            counts.forEach((c, i) => {
+              const k = Math.max(0, Math.min(10, c));
+              const g = tieGroups.get(k) ?? [];
+              g.push(i);
+              tieGroups.set(k, g);
+            });
             return counts.map((count, i) => {
               const clamped = Math.max(0, Math.min(10, count));
-              const x = track.x0 + (clamped / 10) * (track.x1 - track.x0);
+              const group = tieGroups.get(clamped)!;
+              const tieIdx = group.indexOf(i);
+              const tieN = group.length;
+              const baseX = track.x0 + (clamped / 10) * (track.x1 - track.x0);
+              const step = tieN <= 2 ? 0.017 : 0.013;
+              const x = baseX + (tieIdx - (tieN - 1) / 2) * step;
+              const markerW = tieN <= 1 ? SB_FINAL_MARKER : tieN === 2 ? 0.02 : 0.015;
               const lead = count === max && max > 0;
               const style: CSSProperties = {
                 left: `${x * 100}%`,
                 top: `${track.y * 100}%`,
-                width: `${SB_FINAL_MARKER * 100}%`,
+                width: `${markerW * 100}%`,
                 background: playerColor(state, i),
               };
               return (
                 <span
                   key={`${tileId}-${i}`}
-                  className={`sb-final-marker${lead ? ' lead' : ''}`}
+                  className={`sb-final-marker${lead ? ' lead' : ''}${i === seat ? ' me' : ''}`}
                   style={style}
                   data-testid={`final-count-${tileId}-${i}`}
                   data-count={count}
                   data-lead={lead || undefined}
                   title={`${finalScoringName(tileId)}：${nicknames[i] ?? `玩家${i + 1}`}${i === seat ? '（我）' : ''} ${count}${lead ? '（领先）' : ''}`}
-                />
+                >
+                  <span className="sb-final-num" data-testid={`final-count-num-${tileId}-${i}`}>{count}</span>
+                </span>
               );
             });
           })}

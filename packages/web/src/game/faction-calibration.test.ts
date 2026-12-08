@@ -79,15 +79,18 @@ describe('faction-calibration 结构', () => {
       const rt = factionCalibration(f).resourceTrack;
       expect(rt, `${f}.resourceTrack`).toBeDefined();
       if (rt === undefined) continue;
-      const centers = Array.from({ length: 16 }, (_, i) => rt.x0 + i * rt.dx);
+      const centers = rt.xs;
+      expect(centers, `${f}.rt.xs`).toHaveLength(16);
       for (const [i, x] of centers.entries()) {
         expect(x, `${f}.rt[${i}]`).toBeGreaterThan(0);
         expect(x, `${f}.rt[${i}]`).toBeLessThan(1);
       }
+      let minGap = 1;
       for (let i = 1; i < centers.length; i++) {
         expect(centers[i]!).toBeGreaterThan(centers[i - 1]!);
+        minGap = Math.min(minGap, centers[i]! - centers[i - 1]!);
       }
-      expect(rt.cellW, `${f}.rt.cellW`).toBeLessThan(rt.dx);
+      expect(rt.cellW, `${f}.rt.cellW`).toBeLessThan(minGap);
       expect(rt.y).toBeGreaterThan(0);
       expect(rt.y).toBeLessThan(0.2);
     }
@@ -173,40 +176,47 @@ describe('BUILDING_SPRITE 收入轨建筑尺寸', () => {
 });
 
 describe('资源轨凹槽几何与同格纵向叠放', () => {
-  it('token 直径不超过格距 62%（落在圆形凹槽内，远离竖直分隔线），四套版型锚定实测值', () => {
-    expect(factionCalibration('terrans').resourceTrack).toEqual({ x0: 0.0536, dx: 0.059, y: 0.0825, cellW: 0.035 });
-    expect(factionCalibration('tinkeroids').resourceTrack).toEqual({ x0: 0.0609, dx: 0.059, y: 0.077, cellW: 0.034 });
-    expect(factionCalibration('darkanians').resourceTrack).toEqual({ x0: 0.0627, dx: 0.0592, y: 0.0815, cellW: 0.035 });
-    expect(factionCalibration('moweyds').resourceTrack).toEqual({ x0: 0.0631, dx: 0.0592, y: 0.0845, cellW: 0.035 });
+  it('token 直径不超过最小格距 70%（落在圆形凹槽内，远离竖直分隔线），五套版型第 6 格锚定实测值', () => {
+    expect(factionCalibration('terrans').resourceTrack?.xs[6]).toBeCloseTo(0.462, 4);
+    expect(factionCalibration('tinkeroids').resourceTrack?.xs[6]).toBeCloseTo(0.4642, 4);
+    expect(factionCalibration('darkanians').resourceTrack?.xs[6]).toBeCloseTo(0.4653, 4);
+    expect(factionCalibration('space-giants').resourceTrack?.xs[6]).toBeCloseTo(0.463, 4);
+    expect(factionCalibration('moweyds').resourceTrack?.xs[6]).toBeCloseTo(0.4594, 4);
     for (const f of ALL_FACTIONS) {
       const rt = factionCalibration(f).resourceTrack!;
-      expect(rt.cellW, `${f} token 不得贴近分隔线`).toBeLessThanOrEqual(rt.dx * 0.62);
+      for (let i = 1; i < 16; i++) {
+        expect(rt.cellW, `${f} token 不得贴近分隔线`).toBeLessThanOrEqual((rt.xs[i]! - rt.xs[i - 1]!) * 0.7);
+      }
     }
   });
 
-  it('同格多枚 token 横向严格同列居中、纵向对称微叠缩小，不横向压线', () => {
+  it('同格多枚 token 统一全尺寸、横向严格同列居中、纵向对称微叠，不横向压线', () => {
     const cal = factionCalibration('terrans');
     const rt = cal.resourceTrack!;
     // 信用 0 + 矿 0 + 知 0 → 4 枚 token 全在第 0 格
     const four = layoutResourceTokens(rt, cal.aspect, { credits: 0, ore: 0, knowledge: 0 });
-    expect(four.map((t) => t.x)).toEqual([rt.x0, rt.x0, rt.x0, rt.x0]);
+    expect(four.map((t) => t.x)).toEqual([rt.xs[0], rt.xs[0], rt.xs[0], rt.xs[0]]);
     const ys = four.map((t) => t.y);
     expect(Math.min(...ys)).toBeLessThan(rt.y);
     expect(Math.max(...ys)).toBeGreaterThan(rt.y);
     expect((Math.min(...ys) + Math.max(...ys)) / 2).toBeCloseTo(rt.y, 8);
-    for (const t of four) expect(t.width).toBeLessThan(rt.cellW);
+    for (const t of four) expect(t.width).toBe(rt.cellW);
 
     // 信用 4 + 矿 4 → 第 4 格 2 枚，横向仍严格等于第 4 格圆心
     const two = layoutResourceTokens(rt, cal.aspect, { credits: 4, ore: 4, knowledge: 9 });
-    const at4 = two.filter((t) => t.x === rt.x0 + 4 * rt.dx);
+    const at4 = two.filter((t) => t.x === rt.xs[4]);
     expect(at4).toHaveLength(2);
     expect(at4[0]!.y).toBeLessThan(rt.y);
     expect(at4[1]!.y).toBeGreaterThan(rt.y);
 
+    // 6 矿 / 6 钱 / 6 知：全部精确落在第 6 格圆心
+    const six = layoutResourceTokens(rt, cal.aspect, { credits: 6, ore: 6, knowledge: 6 });
+    for (const t of six.filter((x) => x.key !== 'c2')) expect(t.x).toBeCloseTo(rt.xs[6]!, 8);
+
     // 单枚独占格：全尺寸且 y 恰为凹槽圆心
     const single = layoutResourceTokens(rt, cal.aspect, { credits: 1, ore: 2, knowledge: 3 });
     const ore = single.find((t) => t.key === 'o')!;
-    expect(ore.x).toBeCloseTo(rt.x0 + 2 * rt.dx, 8);
+    expect(ore.x).toBeCloseTo(rt.xs[2]!, 8);
     expect(ore.y).toBeCloseTo(rt.y, 8);
     expect(ore.width).toBeCloseTo(rt.cellW, 8);
   });

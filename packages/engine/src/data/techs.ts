@@ -154,7 +154,7 @@ export const TECH_TILES: Record<TechTileId, TechTileDef> = {
 export const ADV_TECH_TILES: Record<AdvTechTileId, AdvTechTileDef> = {
   advtech1: {
     id: 'advtech1',
-    name: '联邦标记 Pass 得分',
+    name: '跳过时每联邦标记 +3 分',
     effect: { kind: 'pass', per: 'federation-token', perGain: { vp: 3 } },
     count: 1,
   },
@@ -178,7 +178,7 @@ export const ADV_TECH_TILES: Record<AdvTechTileId, AdvTechTileDef> = {
   },
   advtech5: {
     id: 'advtech5',
-    name: '实验室 Pass 得分',
+    name: '跳过时每实验室 +3 分',
     effect: { kind: 'pass', per: 'lab', perGain: { vp: 3 } },
     count: 1,
   },
@@ -190,13 +190,13 @@ export const ADV_TECH_TILES: Record<AdvTechTileId, AdvTechTileDef> = {
   },
   advtech7: {
     id: 'advtech7',
-    name: '星球类型 Pass 得分',
+    name: '跳过时每星球类型 +1 分',
     effect: { kind: 'pass', per: 'planet-type', perGain: { vp: 1 } },
     count: 1,
   },
   advtech8: {
     id: 'advtech8',
-    name: '每 Gaia 星球 2 分',
+    name: '立即每盖亚星 +2 分',
     effect: { kind: 'once', per: 'gaia-planet', perGain: { vp: 2 } },
     count: 1,
   },
@@ -259,14 +259,14 @@ export const ADV_TECH_TILES: Record<AdvTechTileId, AdvTechTileDef> = {
   },
   advtechlf3: {
     id: 'advtechlf3',
-    name: '小行星 Pass 得分',
+    name: '跳过时每小行星 +2 分',
     effect: { kind: 'pass', per: 'asteroid', perGain: { vp: 2 } },
     count: 1,
     lostFleet: true,
   },
   advtechlf4: {
     id: 'advtechlf4',
-    name: '深空扇区 Pass 得分',
+    name: '跳过时每深空扇区 +2 分',
     effect: { kind: 'pass', per: 'deep-space-sector', perGain: { vp: 2 } },
     count: 1,
     lostFleet: true,
@@ -280,7 +280,7 @@ export const ADV_TECH_TILES: Record<AdvTechTileId, AdvTechTileDef> = {
   },
   advtechlf6: {
     id: 'advtechlf6',
-    name: 'Terraform 步得分',
+    name: '每地改 1 步 +2 分',
     effect: { kind: 'trigger', on: 'terraform-step', gain: { vp: 2 } },
     count: 1,
     lostFleet: true,

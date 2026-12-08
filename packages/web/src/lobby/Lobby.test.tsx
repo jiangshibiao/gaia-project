@@ -83,7 +83,12 @@ describe('<Lobby> 人机对局配置', () => {
     fireEvent.change(screen.getByTestId('create-player-count'), { target: { value: '4' } });
     fireEvent.change(screen.getByTestId('create-ai-count'), { target: { value: '3' } });
     expect(screen.getByTestId('create-ai-difficulty')).toHaveTextContent('估价 AI（最强）');
+    // 默认勾上扩展 + 自由选取 + 先 AI 再人轮流
+    expect(screen.getByTestId('create-lost-fleet')).toBeChecked();
+    expect(screen.getByTestId('create-faction-mode')).toHaveValue('friendly');
+    expect(screen.getByTestId('create-ai-faction-order')).toHaveValue('ai-random-then-human');
     // random 模式仍不显示选族顺序
+    fireEvent.change(screen.getByTestId('create-faction-mode'), { target: { value: 'random' } });
     expect(screen.queryByTestId('create-ai-faction-order')).toBeNull();
     fireEvent.change(screen.getByTestId('create-faction-mode'), { target: { value: 'friendly' } });
     const orderSelect = screen.getByTestId('create-ai-faction-order');

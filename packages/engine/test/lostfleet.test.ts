@@ -608,6 +608,121 @@ describe('飞船行动格', () => {
     expect(next2.players[0]!.gaiaformers.lost).toBe(0); // 无需 gaiaformer
   });
 
+  it('Tinkeroids/Moweyds 三步星球：优先取其他基础族母星，不足按 7 色卫星块行顺序补齐', () => {
+    const s4 = newGame({
+      playerCount: 4,
+      seed: 2295310733,
+      factions: ['tinkeroids', 'ambas', 'hadsch-hallas', 'xenos'],
+      lostFleet: true,
+    });
+    expect(s4.players[0]!.terraformThreeStep).toHaveLength(3);
+    expect(new Set(s4.players[0]!.terraformThreeStep)).toEqual(new Set(['swamp', 'oxide', 'desert']));
+
+    const s2 = newGame({ playerCount: 2, seed: 11, factions: ['tinkeroids', 'bescods'], lostFleet: true });
+    const steps2 = s2.players[0]!.terraformThreeStep;
+    expect(steps2).toHaveLength(3);
+    expect(steps2[0]).toBe('titanium');
+    expect(new Set(steps2).size).toBe(3);
+
+    const sBoth = newGame({
+      playerCount: 4,
+      seed: 12,
+      factions: ['tinkeroids', 'moweyds', 'bescods', 'itars'],
+      lostFleet: true,
+    });
+    for (const seat of [0, 1]) {
+      const st = sBoth.players[seat]!.terraformThreeStep;
+      expect(st).toHaveLength(3);
+      expect(st).toContain('titanium');
+      expect(st).toContain('ice');
+    }
+  });
+
+  it('小行星不可地改：power6/power2/booster4/space-giants-mine/techlf1 均不可选小行星，仅普通建矿（耗盖亚机）与联邦金面免费矿可殖民', () => {
+    const rigAdjacentAsteroid = (s: GameState): HexKey => {
+      const colony = (Object.keys(s.map) as HexKey[]).find(
+        (k) => s.map[k]!.building !== undefined && s.map[k]!.building.player === 0,
+      )!;
+      const c = parseHexKey(colony);
+      const adj = (Object.keys(s.map) as HexKey[]).find(
+        (k) =>
+          s.map[k]!.building === undefined &&
+          s.map[k]!.ship === undefined &&
+          s.map[k]!.gaiaformerOf === undefined &&
+          hexDistance(parseHexKey(k), c) === 1,
+      )!;
+      s.map[adj]!.planet = 'asteroid';
+      s.players[0]!.power = { ...s.players[0]!.power, bowl1: 0, bowl2: 0, bowl3: 6 };
+      s.players[0]!.gaiaformers = { total: 1, available: 1, lost: 0, inGaia: 0 };
+      s.players[0]!.booster = 'booster4';
+      return adj;
+    };
+
+    let ast!: HexKey;
+    const s0 = rig((s) => {
+      ast = rigAdjacentAsteroid(s);
+    });
+    const legal = legalOf(s0);
+    expect(legal.some((a) => a.type === 'build-mine' && a.hex === ast)).toBe(true);
+    expect(legal.some((a) => a.type === 'power-action' && (a.action === 'power6' || a.action === 'power2') && a.payload?.hex === ast)).toBe(false);
+    expect(legal.some((a) => a.type === 'special-action' && a.action === 'booster4' && a.payload?.hex === ast)).toBe(false);
+    expect(() => applyAction(s0, { type: 'power-action', action: 'power6', payload: { hex: ast } })).toThrow();
+    expect(() => applyAction(s0, { type: 'power-action', action: 'power2', payload: { hex: ast } })).toThrow();
+    expect(() => applyAction(s0, { type: 'special-action', action: 'booster4', payload: { hex: ast } })).toThrow();
+
+    let sgAst!: HexKey;
+    const sg = rig(
+      (s) => {
+        sgAst = rigAdjacentAsteroid(s);
+      },
+      { ...CONFIG_2P, factions: ['space-giants', 'lantids'] },
+    );
+    expect(specialsOf(sg).some((a) => a.action === 'space-giants-mine' && a.payload?.hex === sgAst)).toBe(false);
+    expect(() => applyAction(sg, { type: 'special-action', action: 'space-giants-mine', payload: { hex: sgAst } })).toThrow();
+
+    let tkAst!: HexKey;
+    const tk = rig(
+      (s) => {
+        tkAst = rigAdjacentAsteroid(s);
+        s.players[0]!.buildings.pi = 0;
+        s.players[0]!.tinkering.current = 'tink1';
+      },
+      { ...CONFIG_2P, factions: ['tinkeroids', 'lantids'] },
+    );
+    expect(specialsOf(tk).some((a) => a.action === 'tinkeroids-tile' && a.payload?.hex === tkAst)).toBe(false);
+    expect(() => applyAction(tk, { type: 'special-action', action: 'tinkeroids-tile', payload: { hex: tkAst } })).toThrow();
+
+    const techFree = rig((s) => {
+      rigAdjacentAsteroid(s);
+      s.pending = {
+        kind: 'free-mine',
+        player: 0,
+        opts: { freeTerraformSteps: 2, waiveMineCost: true, excludeAsteroid: true },
+        thenCharge: [],
+      };
+    });
+    expect(legalOf(techFree).some((a) => a.type === 'free-mine' && a.hex === ast)).toBe(false);
+
+    const oreBefore = s0.players[0]!.resources.ore;
+    const creditsBefore = s0.players[0]!.resources.credits;
+    const built = applyAction(s0, { type: 'build-mine', hex: ast });
+    expect(built.map[ast]!.building).toEqual({ type: 'mine', player: 0 });
+    expect(built.players[0]!.gaiaformers).toMatchObject({ available: 0, lost: 1 });
+    expect(built.players[0]!.resources.ore).toBe(oreBefore);
+    expect(built.players[0]!.resources.credits).toBe(creditsBefore);
+
+    const fedFree = rig((s) => {
+      rigAdjacentAsteroid(s);
+      s.pending = {
+        kind: 'free-mine',
+        player: 0,
+        opts: { freeTerraformSteps: 3, waiveMineCost: true },
+        thenCharge: [],
+      };
+    });
+    expect(legalOf(fedFree).some((a) => a.type === 'free-mine' && a.hex === ast)).toBe(true);
+  });
+
   it('ship-rescore-fed（Twilight）：3q→重结算联邦标记含即时效果（fedlf2 → 待决拿板）', () => {
     const state = rig((s) => {
       rigShuttle(s, 'twilight', 0);

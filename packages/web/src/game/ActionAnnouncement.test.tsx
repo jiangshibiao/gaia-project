@@ -93,6 +93,68 @@ describe('<ActionAnnouncement>', () => {
     expect(screen.queryByTestId('action-announce')).toBeNull();
   });
 
+  it('真人主行动立即上屏悬停（不被 AI 播报排队拖延），紧接下一动直接切换', () => {
+    vi.useFakeTimers();
+    const state = makeState();
+    const aiLog = [entry(3, 1, { type: 'build-mine', hex: '3,-1' }, 'eval')];
+    const { rerender } = renderBanner(aiLog, { seq: 4 });
+    expect(screen.getByTestId('action-announce')).toHaveTextContent('AI-1（异空族）');
+
+    // 真人在 AI 播报期间落子 → 立即切为真人播报
+    const humanLog = [...aiLog, entry(4, 0, { type: 'build-mine', hex: '1,-1' })];
+    rerender(
+      <ActionAnnouncement state={state} seq={5} log={humanLog} nicknames={['我', 'AI-1']} aiSeats={[false, true]} thinkingSeats={[]} aiDurationMs={1000} humanDurationMs={800} />,
+    );
+    expect(screen.getByTestId('action-announce')).toHaveTextContent('我（人类）');
+    expect(screen.getByTestId('action-announce')).toHaveTextContent('建矿 @1,-1');
+    act(() => {
+      vi.advanceTimersByTime(400);
+    });
+    // 真人立即做下一动 → 立即切换为新行动，重新计时悬停
+    const nextLog = [...humanLog, entry(5, 0, { type: 'research', track: 'sci' })];
+    rerender(
+      <ActionAnnouncement state={state} seq={6} log={nextLog} nicknames={['我', 'AI-1']} aiSeats={[false, true]} thinkingSeats={[]} aiDurationMs={1000} humanDurationMs={800} />,
+    );
+    expect(screen.getByTestId('action-announce')).toHaveTextContent('研究推进 科学');
+    act(() => {
+      vi.advanceTimersByTime(850);
+    });
+    expect(screen.queryByTestId('action-announce')).toBeNull();
+  });
+
+  it('真人撤销：立即取消被撤行动悬停并播报「撤回」，立即再行动则切到下一动', () => {
+    vi.useFakeTimers();
+    const state = makeState();
+    const before = [entry(3, 0, { type: 'place-initial-mine', hex: '0,0' })];
+    const { rerender } = renderBanner(before, { seq: 4 });
+    const acted = [
+      ...before,
+      entry(4, 0, { type: 'build-mine', hex: '1,-1' }),
+      entry(5, 1, { type: 'charge' }),
+    ];
+    rerender(
+      <ActionAnnouncement state={state} seq={6} log={acted} nicknames={['我', 'AI-1']} aiSeats={[false, true]} thinkingSeats={[]} aiDurationMs={1000} humanDurationMs={900} />,
+    );
+    expect(screen.getByTestId('action-announce')).toHaveTextContent('建矿 @1,-1');
+    act(() => {
+      vi.advanceTimersByTime(300);
+    });
+    // 撤销：seq 从 6 回退到 4，日志截掉 4、5 → 立即取消建矿悬停，改播撤回
+    rerender(
+      <ActionAnnouncement state={state} seq={4} log={before} nicknames={['我', 'AI-1']} aiSeats={[false, true]} thinkingSeats={[]} aiDurationMs={1000} humanDurationMs={900} />,
+    );
+    expect(screen.queryByTestId('action-announce')).toBeNull();
+    expect(screen.getByTestId('undo-announce')).toHaveTextContent('我（人类）');
+    expect(screen.getByTestId('undo-announce')).toHaveTextContent('撤回：建矿 @1,-1');
+    // 撤回悬停期间立即操作下一动 → 立即播报下一动
+    const reActed = [...before, entry(4, 0, { type: 'build-mine', hex: '2,-1' })];
+    rerender(
+      <ActionAnnouncement state={state} seq={5} log={reActed} nicknames={['我', 'AI-1']} aiSeats={[false, true]} thinkingSeats={[]} aiDurationMs={1000} humanDurationMs={900} />,
+    );
+    expect(screen.queryByTestId('undo-announce')).toBeNull();
+    expect(screen.getByTestId('action-announce')).toHaveTextContent('建矿 @2,-1');
+  });
+
   it('进入新一轮时播报「第 x / 6 轮开始」', () => {
     vi.useFakeTimers();
     const s1 = makeState();

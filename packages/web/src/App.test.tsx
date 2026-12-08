@@ -219,7 +219,7 @@ describe('<App> 路由', () => {
     act(() => ws.emit({ type: 'snapshot', protocolVersion: PROTOCOL_VERSION, seq: 1,
       state: filterStateFor(game), legalActions: enumerateActions(game, 0) }));
     expect(screen.getAllByRole('button', { name: /豆 I\/II\/III/ })).toHaveLength(3);
-    fireEvent.click(screen.getByRole('button', { name: /1\/1\/0 · 脑石 III/ }));
+    fireEvent.click(screen.getByRole('button', { name: /1\/1\/0 · 利爪脑石 III/ }));
     expect(ws.lastSent()).toMatchObject({ type: 'submit_action', action: { type: 'charge', tokenAfterCharge: true, brainstoneFirst: true } });
   });
 
@@ -235,8 +235,8 @@ describe('<App> 路由', () => {
       alternative: { ...p.power, bowl2: 1, bowl3: 2, brainstone: 'bowl2' }, then: null };
     act(() => ws.emit({ type: 'snapshot', protocolVersion: PROTOCOL_VERSION, seq: 1,
       state: filterStateFor(game), legalActions: enumerateActions(game, 0) }));
-    expect(screen.getByRole('button', { name: '脑石 III · 豆 I/II/III：0/2/1' })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: '脑石 II · 豆 I/II/III：0/1/2' }));
+    expect(screen.getByRole('button', { name: '利爪脑石 III · 豆 I/II/III：0/2/1' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '利爪脑石 II · 豆 I/II/III：0/1/2' }));
     expect(ws.lastSent()).toMatchObject({ type: 'submit_action', action: { type: 'brainstone-charge', destination: 'bowl2' } });
   });
 

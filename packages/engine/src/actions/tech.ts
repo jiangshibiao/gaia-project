@@ -195,7 +195,7 @@ function applyOnceEffect(
   }
   // techlf1：一次性免费建矿（最多 2 免费步、免矿费；可补 ore 第 3 步、qic 加程）。
   if (eff.freeMine !== undefined) {
-    return { freeTerraformSteps: eff.freeMine.freeTerraformSteps, waiveMineCost: true };
+    return { freeTerraformSteps: eff.freeMine.freeTerraformSteps, waiveMineCost: true, excludeAsteroid: true };
   }
   return null;
 }

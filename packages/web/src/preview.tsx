@@ -8,15 +8,17 @@
  * 访问 http://localhost:5175/preview.html
  */
 import { StrictMode } from 'react';
+import type { ReactElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { applyAction, enumerateActions, newGame } from '@gaia/engine';
-import type { Action, FactionId } from '@gaia/engine';
+import type { Action, FactionId, PlayerIndex } from '@gaia/engine';
 import { actorOf, filterStateFor } from '@gaia/protocol';
 import { BoardSvg } from './board/BoardSvg';
 import { BoostersStrip } from './game/BoostersStrip';
 import { ExplorationBoard } from './game/ExplorationBoard';
 import { FleetPanel } from './game/FleetPanel';
 import { GameScreen } from './game/GameScreen';
+import { RoomView } from './lobby/Lobby';
 import { PlayerMat } from './game/PlayerMat';
 import { ResearchBoard } from './game/ResearchBoard';
 import { ScoreboardBoard } from './game/ScoreboardBoard';
@@ -238,7 +240,63 @@ class PreviewStore {
 const previewStore = new PreviewStore(4) as unknown as GameStore;
 const previewStore2p = new PreviewStore(2) as unknown as GameStore;
 
-function App() {
+function makeDraftStore(playerCount: 2 | 4, pendingPreview = false): GameStore {
+  const base = new PreviewStore(playerCount);
+  const st = base.getState();
+  st.room = {
+    code: 'DRFT',
+    config: {
+      playerCount,
+      lostFleet: true,
+      factionMode: 'friendly',
+      aiFactionOrder: 'ai-random-then-human',
+      aiSeats: Array.from({ length: playerCount - 1 }, () => ({ difficulty: 'normal' as const })),
+    },
+    customSeed: true,
+    seed: 42,
+    seats: Array.from({ length: playerCount }, (_, seat) => ({
+      seat: seat as PlayerIndex,
+      nickname: seat === 0 ? '我' : `AI-${seat} · 估价`,
+      isAI: seat !== 0,
+      connected: true,
+    })),
+    started: false,
+    drafting: true,
+  };
+  st.draft = {
+    mode: 'friendly',
+    turnOrder: Array.from({ length: playerCount }, (_, i) => i as PlayerIndex),
+    currentActor: 0 as PlayerIndex,
+    picks: Object.fromEntries(
+      Array.from({ length: playerCount }, (_, i) => [
+        i,
+        i > 0 && i <= 2 ? { faction: (['xenos', 'taklons'] as const)[i - 1]!, bid: 0 } : null,
+      ]),
+    ),
+    available: [],
+    finished: false,
+    ...(st.snapshot != null ? { preview: st.snapshot } : {}),
+  };
+  const store = base as unknown as GameStore;
+  if (pendingPreview) {
+    setTimeout(() => {
+      (document.querySelector('[data-testid="draft-faction-geodens"]') as HTMLButtonElement | null)?.click();
+    }, 50);
+  }
+  return store;
+}
+
+function DraftPreviewScene(): ReactElement {
+  const params = new URLSearchParams(window.location.search);
+  const pc = params.get('pc') === '2' ? 2 : 4;
+  const store = makeDraftStore(pc, params.get('pending') === '1');
+  return <RoomView store={store} />;
+}
+
+function App(): ReactElement {
+  if (new URLSearchParams(window.location.search).get('scene') === 'draft') {
+    return <DraftPreviewScene />;
+  }
   return (
     <div style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 16 }}>
       <h2>完整对局画面（本地引擎假 store：拖拽建矿/升级、power 格直点实测；其他座位自动行动）</h2>

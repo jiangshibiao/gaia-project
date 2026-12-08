@@ -10,7 +10,7 @@
  * 直发，收进「兑换 ▾」下拉（不挤占主按钮行）。
  */
 import { useEffect, useRef, useState } from 'react';
-import type { ReactElement } from 'react';
+import type { ReactElement, ReactNode } from 'react';
 import type { Action, GameState, PlayerIndex } from '@gaia/engine';
 import { actorOf } from '@gaia/protocol';
 import type { FilteredState } from '@gaia/protocol';
@@ -58,6 +58,8 @@ export interface TopActionBarProps {
   onLeave: () => void;
   /** 导出对局记录（对局中/终局均可；未提供时不渲染入口）。 */
   onExport?: (() => void) | undefined;
+  /** 行动按钮组末尾插槽（本回合行动后的「撤销 / 完成」并排按钮）。 */
+  undoSlot?: ReactNode;
 }
 
 export function TopActionBar({
@@ -70,6 +72,7 @@ export function TopActionBar({
   onSubmit,
   onLeave,
   onExport,
+  undoSlot,
 }: TopActionBarProps): ReactElement {
   const actor = actorOf(state as GameState);
   const myTurn = actor === seat;
@@ -130,73 +133,84 @@ export function TopActionBar({
 
       <div className="topbar-center">
         <div className="topbar-actions" data-testid="topbar-actions">
-          {MAIN_CATEGORIES.map((id) => {
-            const labels: Record<string, string> = {
-              mine: '建矿',
-              'gaia-project': '盖亚计划',
-              upgrade: '升级建筑',
-              research: '研究',
-              federation: '组建联邦',
-              explore: '探索飞船',
-              power: '魔力行动',
-              special: '特殊行动',
-              pass: 'Pass',
-            };
-            return categoryBtn(id, labels[id] ?? id, false);
-          })}
-          {CONTEXT_CATEGORIES.map((id) => {
-            const labels: Record<string, string> = {
-              'setup-mine': '放起始矿',
-              'setup-booster': '选助推器',
-              'ship-action': '飞船行动',
-              qic: 'QIC 行动',
-              artifact: '检视神器',
-            };
-            return categoryBtn(id, labels[id] ?? id, true);
-          })}
+          <div className="topbar-main-acts">
+            {MAIN_CATEGORIES.map((id) => {
+              const labels: Record<string, string> = {
+                mine: '建矿',
+                'gaia-project': '盖亚计划',
+                upgrade: '升级建筑',
+                research: '研究',
+                federation: '组建联邦',
+                explore: '探索飞船',
+                power: '魔力行动',
+                special: '特殊行动',
+                pass: 'Pass',
+              };
+              return categoryBtn(id, labels[id] ?? id, false);
+            })}
+            {CONTEXT_CATEGORIES.map((id) => {
+              const labels: Record<string, string> = {
+                'setup-mine': '放起始矿',
+                'setup-booster': '选助推器',
+                'ship-action': '飞船行动',
+                qic: 'QIC 行动',
+                artifact: '检视神器',
+              };
+              return categoryBtn(id, labels[id] ?? id, true);
+            })}
 
-          <div className="convert-group" ref={convertRef}>
-            {/* 兑换下拉不高亮（它不是提示——可用即可，无需招呼；烧脑/兑换在 dropdown 内逐条直发） */}
-            <button
-              type="button"
-              className="top-act"
-              data-testid="convert-toggle"
-              disabled={!myTurn || (freeConversions.length === 0 && burnAction === undefined)}
-              onClick={() => setConvertOpen((v) => !v)}
-            >
-              兑换 ▾
-            </button>
-            {convertOpen ? (
-              <div className="convert-menu" data-testid="convert-menu">
-                {freeConversions.map((a) => (
-                  <button
-                    key={a.conversion}
-                    type="button"
-                    className="convert-item"
-                    data-testid={`convert-${a.conversion}`}
-                    onClick={() => {
-                      onSubmit(a);
-                      setConvertOpen(false);
-                    }}
-                  >
-                    {conversionLabel(a.conversion)}
-                  </button>
-                ))}
-                {burnAction !== undefined ? (
-                  <button
-                    type="button"
-                    className="convert-item burn"
-                    data-testid="action-burn"
-                    onClick={() => {
-                      onSubmit(burnAction);
-                      setConvertOpen(false);
-                    }}
-                  >
-                    烧脑
-                  </button>
-                ) : null}
-              </div>
-            ) : null}
+            <div className="convert-group" ref={convertRef}>
+              {/* 兑换下拉不高亮（它不是提示——可用即可，无需招呼；烧脑/兑换在 dropdown 内逐条直发） */}
+              <button
+                type="button"
+                className="top-act"
+                data-testid="convert-toggle"
+                disabled={!myTurn || (freeConversions.length === 0 && burnAction === undefined)}
+                onClick={() => setConvertOpen((v) => !v)}
+              >
+                兑换 ▾
+              </button>
+              {convertOpen ? (
+                <div className="convert-menu" data-testid="convert-menu">
+                  {freeConversions.map((a) => (
+                    <button
+                      key={a.conversion}
+                      type="button"
+                      className="convert-item"
+                      data-testid={`convert-${a.conversion}`}
+                      onClick={() => {
+                        onSubmit(a);
+                        setConvertOpen(false);
+                      }}
+                    >
+                      {conversionLabel(a.conversion)}
+                    </button>
+                  ))}
+                  {burnAction !== undefined ? (
+                    <button
+                      type="button"
+                      className="convert-item burn"
+                      data-testid="action-burn"
+                      onClick={() => {
+                        onSubmit(burnAction);
+                        setConvertOpen(false);
+                      }}
+                    >
+                      烧脑
+                    </button>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+          </div>
+          {/* 末 2 列全局固定预留给「撤销 / 完成」：未激活时保留空槽，避免其他按钮随其出现/消失而伸缩 */}
+          <div className="topbar-undo-slots">
+            {undoSlot ?? (
+              <>
+                <span className="top-act-slot" aria-hidden="true" />
+                <span className="top-act-slot" aria-hidden="true" />
+              </>
+            )}
           </div>
         </div>
       </div>

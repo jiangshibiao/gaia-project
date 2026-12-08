@@ -87,6 +87,40 @@ describe('<DraftView>', () => {
     expect(sb.querySelectorAll('img.sb-final-tile')).toHaveLength(2);
     // 地图预览容器渲染（BoardSvg）
     expect(screen.getByTestId('draft-map').querySelector('svg')).not.toBeNull();
+    // LF 飞船面板（2 人局 3 艘；含船上科技片/金框标记/圣器叠加层）
+    const fleet = screen.getByTestId('draft-fleet');
+    expect(fleet.querySelectorAll('.ship-card')).toHaveLength(preview.board.ships.length);
+  });
+
+  it('4 人 LF 选族页展示全部四艘飞船', () => {
+    const preview = filterStateFor(
+      newGame({ playerCount: 4, seed: 42, factions: ['terrans', 'lantids', 'xenos', 'gleens'], lostFleet: true }),
+    );
+    renderInDraft(draftFixture({
+      turnOrder: [0, 1, 2, 3],
+      picks: { 0: null, 1: null, 2: null, 3: null },
+      preview,
+    }));
+    expect(preview.board.ships).toHaveLength(4);
+    expect(screen.getByTestId('draft-fleet').querySelectorAll('.ship-card')).toHaveLength(4);
+  });
+
+  it('基础局（未启用 LF）选族页不渲染四艘飞船面板', () => {
+    const preview = filterStateFor(
+      newGame({ playerCount: 2, seed: 42, factions: ['terrans', 'lantids'], lostFleet: false }),
+    );
+    const { store } = renderInDraft(draftFixture({ preview }));
+    const ws = lastWs();
+    act(() => {
+      ws.emit({
+        type: 'room_state',
+        protocolVersion: PROTOCOL_VERSION,
+        room: roomFixture({ config: { playerCount: 2, lostFleet: false, factionMode: 'friendly' }, drafting: true }),
+        yourSeat: 0,
+      });
+    });
+    void store;
+    expect(screen.queryByTestId('draft-fleet')).toBeNull();
   });
 
   it('friendly：点空闲族进入待确认，点【确认选取】才发 draft_pick；被锁定族禁用并显示持有者', () => {

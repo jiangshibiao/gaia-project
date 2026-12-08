@@ -38,9 +38,9 @@ import type { Action, FactionId, GameConfig, PlayerIndex } from '@gaia/engine';
 import { DEFAULT_SPEC, agentFactoryFromSpec, listAgentPlugins, pickFactionByStrength, pickFactionForBoard } from '@gaia/llm';
 import type { DecidingAgent, Difficulty } from '@gaia/llm';
 import { RoomError, RoomManager, toRoomState, type Room, type Seat } from './rooms.js';
-import { DraftError, applyDraftPick, draftAiPickStyle, draftFactionPool, draftPickableFactions, pickRandomDraftFaction } from './draft.js';
+import { DraftError, applyDraftPick, buildDraftPreview, draftAiPickStyle, draftFactionPool, draftPickableFactions, pickRandomDraftFaction } from './draft.js';
 import { GameSession, SessionError, generateGameId, type SessionSeat } from './session.js';
-import { findGameById, findSeatByToken, listActions, listSeats, openDb, type Db } from './db/repo.js';
+import { deletePreGameRoom, findGameById, findSeatByToken, listActions, listPreGameRooms, listSeats, openDb, savePreGameRoom, type Db } from './db/repo.js';
 
 export interface GameServerOptions {
   port: number;
@@ -129,6 +129,19 @@ const MIME: Record<string, string> = {
 export async function createGameServer(options: GameServerOptions): Promise<GameServer> {
   const db: Db = openDb(options.dbPath);
   const rooms = new RoomManager();
+  // 启动时恢复等待大厅/选族阶段房间（preview 由 seed 确定性重建），服务重启后刷新可继续选族
+  for (const row of listPreGameRooms(db)) {
+    try {
+      const room = JSON.parse(row.state) as Room;
+      if (room.started || !rooms.hasHumanSeats(room)) continue;
+      if (room.draft !== null && room.seed !== null) {
+        room.preview = buildDraftPreview(room.seed, room.config.playerCount, room.config.lostFleet ?? true);
+      }
+      rooms.restorePreGame(room);
+    } catch (err) {
+      console.error(`[gaia] 恢复预开局房间失败（${row.code}）`, err);
+    }
+  }
   const conns = new Set<Conn>();
   const sessionsByGameId = new Map<string, SessionEntry>();
   const sessionByToken = new Map<string, SessionEntry>();
@@ -211,6 +224,16 @@ export async function createGameServer(options: GameServerOptions): Promise<Game
     broadcast(room, { type: 'draft_state', protocolVersion: PROTOCOL_VERSION, draft });
   }
 
+  /** 等待/选族阶段房间快照落库；已开局（转交 games/seats 表）或无真人座位时删除快照。 */
+  function persistPreGameRoom(room: Room): void {
+    if (room.started || !rooms.hasHumanSeats(room)) {
+      deletePreGameRoom(db, room.code);
+      return;
+    }
+    const { preview: _preview, ...serializable } = room;
+    savePreGameRoom(db, room.code, serializable);
+  }
+
   /** 每人视角快照（legalActions 仅当前应行动座位非空）。 */
   function broadcastSnapshots(entry: SessionEntry): void {
     for (const conn of conns) {
@@ -256,6 +279,7 @@ export async function createGameServer(options: GameServerOptions): Promise<Game
     attach(conn, room, seat);
     send(conn, { type: 'credentials', protocolVersion: PROTOCOL_VERSION, seat, token });
     broadcastRoomState(room);
+    persistPreGameRoom(room);
   }
 
   function handleJoinRoom(conn: Conn, msg: { code: string; nickname: string }): void {
@@ -267,6 +291,7 @@ export async function createGameServer(options: GameServerOptions): Promise<Game
     attach(conn, room, seat);
     send(conn, { type: 'credentials', protocolVersion: PROTOCOL_VERSION, seat, token });
     broadcastRoomState(room);
+    persistPreGameRoom(room);
   }
 
   /** 第 n 个 AI 席位（按座位序数）对应的 AI 配置（aiSeats[n-1]；越界回退第一个/缺省）。 */
@@ -336,6 +361,7 @@ export async function createGameServer(options: GameServerOptions): Promise<Game
       roomConfig: room.config,
     });
     const entry = buildEntry(session, room);
+    deletePreGameRoom(db, room.code);
     broadcastRoomState(room);
     broadcastSnapshots(entry);
     void driveAI(entry);
@@ -349,6 +375,7 @@ export async function createGameServer(options: GameServerOptions): Promise<Game
       // friendly/auction：进入 draft 阶段（房间未 started），选族完成后走 draft_confirm
       broadcastRoomState(room);
       broadcastDraftState(room);
+      persistPreGameRoom(room);
       void driveDraftAI(room);
       return;
     }
@@ -368,6 +395,7 @@ export async function createGameServer(options: GameServerOptions): Promise<Game
     }
     const room = rooms.draftPick(msg.token, msg.faction as FactionId);
     broadcastDraftState(room);
+    persistPreGameRoom(room);
     void driveDraftAI(room);
   }
 
@@ -377,6 +405,7 @@ export async function createGameServer(options: GameServerOptions): Promise<Game
     }
     const room = rooms.draftBid(msg.token, msg.faction as FactionId, msg.bid);
     broadcastDraftState(room);
+    persistPreGameRoom(room);
     void driveDraftAI(room);
   }
 
@@ -440,6 +469,7 @@ export async function createGameServer(options: GameServerOptions): Promise<Game
           if (room.draft !== draft || draft.currentActor !== actor) continue;
           applyDraftPick(draft, pool, actor, faction);
           broadcastDraftState(room);
+          persistPreGameRoom(room);
         } catch (err) {
           console.error(`[ai] driveDraftAI 未预期异常（room=${room.code} seat=${actor}），取首个可用族兜底`, err);
           try {
@@ -447,6 +477,7 @@ export async function createGameServer(options: GameServerOptions): Promise<Game
             if (fallback === undefined) break;
             applyDraftPick(draft, pool, actor, fallback);
             broadcastDraftState(room);
+            persistPreGameRoom(room);
           } catch (fallbackErr) {
             console.error(`[ai] driveDraftAI 兜底失败（room=${room.code}），放弃本次驱动`, fallbackErr);
             break;
@@ -720,6 +751,7 @@ export async function createGameServer(options: GameServerOptions): Promise<Game
       if (room.draft !== null) rooms.abortDraft(room);
       // 开局前：清空座位（避免幽灵座位卡死后续开局）
       room.seats[conn.seat] = null;
+      persistPreGameRoom(room);
     }
     broadcastRoomState(room);
     // 解绑后 terminate：close 事件里的 handleDisconnect 因 seat 已 null 不再广播
@@ -770,12 +802,15 @@ export async function createGameServer(options: GameServerOptions): Promise<Game
       token: msg.token,
     });
     broadcastRoomState(found.room);
-    // draft 阶段重连：补发当前选族状态；若停在 AI 行动则唤醒驱动
+    // draft 阶段重连：补发当前选族状态（须与 broadcastDraftState 同口径附带 preview，否则重连端地图/计分板消失）；若停在 AI 行动则唤醒驱动
     if (found.room.draft !== null) {
+      const draft = found.room.preview !== null
+        ? { ...found.room.draft, preview: filterStateFor(found.room.preview) }
+        : found.room.draft;
       send(conn, {
         type: 'draft_state',
         protocolVersion: PROTOCOL_VERSION,
-        draft: found.room.draft,
+        draft,
       });
       void driveDraftAI(found.room);
     }

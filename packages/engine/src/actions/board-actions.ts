@@ -123,7 +123,7 @@ function mineTargetsWithFreeSteps(state: GameState, idx: PlayerIndex, freeSteps:
   const sources = rangeSources(state, idx);
   const range = rangeOf(p);
   for (const key of mapKeys(state.map)) {
-    const t = computeMineTargetWithContext(state, idx, key, { freeTerraformSteps: freeSteps }, sources, range);
+    const t = computeMineTargetWithContext(state, idx, key, { freeTerraformSteps: freeSteps, excludeAsteroid: true }, sources, range);
     if (t !== null && p.resources.ore >= t.ore && p.resources.credits >= t.credits && p.resources.qic >= t.qic) {
       out.push(key);
     }
@@ -434,7 +434,7 @@ export function applyBoardAction(
       if (payload?.hex === undefined) {
         throw new IllegalActionError('missing-payload', `${actionId} 需要 payload.hex`);
       }
-      applyBuildMine(state, idx, payload.hex, { freeTerraformSteps: def.effect.freeTerraformSteps });
+      applyBuildMine(state, idx, payload.hex, { freeTerraformSteps: def.effect.freeTerraformSteps, excludeAsteroid: true });
       // applyBuildMine 已设置 pending（含充能邀约）。
       return;
     }
@@ -534,7 +534,7 @@ export function applySpecialAction(
       if (payload?.hex === undefined) {
         throw new IllegalActionError('missing-payload', 'booster4 需要 payload.hex');
       }
-      applyBuildMine(state, idx, payload.hex, { freeTerraformSteps: 1 });
+      applyBuildMine(state, idx, payload.hex, { freeTerraformSteps: 1, excludeAsteroid: true });
       return;
     case 'booster5': {
       // LF：射程 +3 也可用于探索飞船（参照参考引擎 qicForExplorationDistance 用 temporaryRange）。
@@ -679,7 +679,7 @@ export function applySpecialAction(
           if (payload?.hex === undefined) {
             throw new IllegalActionError('missing-payload', `${tile} 需要 payload.hex`);
           }
-          applyBuildMine(state, idx, payload.hex, { freeTerraformSteps: tile === 'tink1' ? 1 : 3 });
+          applyBuildMine(state, idx, payload.hex, { freeTerraformSteps: tile === 'tink1' ? 1 : 3, excludeAsteroid: true });
           return;
         }
         case 'tink2':
@@ -705,7 +705,7 @@ export function applySpecialAction(
       if (payload?.hex === undefined) {
         throw new IllegalActionError('missing-payload', 'space-giants-mine 需要 payload.hex');
       }
-      applyBuildMine(state, idx, payload.hex, { freeTerraformSteps: 2 });
+      applyBuildMine(state, idx, payload.hex, { freeTerraformSteps: 2, excludeAsteroid: true });
       return;
     }
     case 'boosterlf4': {

@@ -365,6 +365,11 @@ export const SHUTTLE_IMAGE = `${A}/lf/misc/shuttle.png`;
 export function shuttleImage(color: string): string {
   return `${A}/lf/misc/shuttle/${color}.png`;
 }
+
+/** 黄色预染穿梭机原图偏暗黄芥末色，提亮增饱和以对齐黄色建筑棋子的鲜亮柠檬黄（与大使星人棕色明显区分）。 */
+export const SHUTTLE_COLOR_FILTER: Record<string, string | undefined> = {
+  yellow: 'brightness(1.42) saturate(1.45) hue-rotate(6deg)',
+};
 export const POWER_RING_IMAGE = `${A}/lf/misc/powerring.png`;
 
 /** LF 经济轨 L3/L4 覆盖板（pw/vp 双面）。 */

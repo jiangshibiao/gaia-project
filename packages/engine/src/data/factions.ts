@@ -6,7 +6,7 @@
  *
  * 默认面板（未覆盖即为此值）：起始 3k+4o+15c+1q；I 区 2 枚 / II 区 4 枚；
  * 收入轨 mine 揭 +1o（第 3 格空）、TS +3c/+4c/+4c/+5c、lab +1k、
- * 学院1 +2k、PI 充能 4pw + 1 power token。
+ * 学院1 +2k、PI 充能 4pw + 1 魔力豆。
  * 注：lab/学院 income 格在 gaia-engine 中含 "tech"——那是升级拿科技板的一次性
  * 奖励，不是收入，本表不收录。
  *
@@ -134,7 +134,7 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
     abilities: [
       {
         id: 'terrans-gaia-to-bowl2',
-        text: '盖亚阶段：Gaia 区的 power token 移到 II 区（而非 I 区）。',
+        text: '盖亚阶段：Gaia 区的 魔力豆 移到 II 区（而非 I 区）。',
       },
     ],
     piAbility: {
@@ -178,12 +178,12 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
     abilities: [
       {
         id: 'xenos-third-mine',
-        text: '起始放置第 3 个矿（在所有起始矿放完后放置）。（LF 新增免费行动 xenos-o-t3：1o→1 power token 直接 III 区。）',
+        text: '起始放置第 3 个矿（在所有起始矿放完后放置）。（LF 新增免费行动 xenos-o-t3：1o→1 魔力豆 直接 III 区。）',
       },
     ],
     piAbility: {
       id: 'xenos-pi',
-      text: '组建联邦只需总 power value 6（替代 7）；PI 收入 +1q 替代 +1 power token。',
+      text: '组建联邦只需总 power value 6（替代 7）；PI 收入 +1q 替代 +1 魔力豆。',
     },
     incomeTrack: { ...DEFAULT_INCOME_TRACK, pi: { chargePower: 4, qic: 1 } },
   },
@@ -222,12 +222,12 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
     abilities: [
       {
         id: 'taklons-brainstone',
-        text: 'Brainstone 算 1 个 power token（盖亚计划/卫星等），花费时可当 3 power；起始在 I 区。',
+        text: '利爪脑石（Brainstone）算 1 个魔力豆（盖亚计划/卫星等），在 III 区花费时可当 3 魔力；起始在 I 区。',
       },
     ],
     piAbility: {
       id: 'taklons-pi',
-      text: '每次被动充能（对手建筑触发）时获得 1 power token（可选择先充能或先拿 token）。',
+      text: '每次被动充能（对手建筑触发）时获得 1 魔力豆（可选择先充能或先拿 token）。',
     },
     incomeTrack: DEFAULT_INCOME_TRACK,
   },
@@ -403,12 +403,12 @@ export const FACTIONS: Record<FactionId, FactionDef> = {
     abilities: [
       {
         id: 'nevlas-pw-k',
-        text: '免费行动：III 区 1 个 power token 移入 Gaia 区换 1k（不算花费 power，gaia 区 token 按正常盖亚阶段规则移动）。',
+        text: '免费行动：III 区 1 个 魔力豆 移入 Gaia 区换 1k（不算花费 power，gaia 区 token 按正常盖亚阶段规则移动）。',
       },
     ],
     piAbility: {
       id: 'nevlas-pi',
-      text: 'III 区 power token 花费时每个当 2 power（付奇数费用时找零损失）；解锁免费兑换 4pw→1o+1c、6pw→2o。',
+      text: 'III 区 魔力豆 花费时每个当 2 power（付奇数费用时找零损失）；解锁免费兑换 4pw→1o+1c、6pw→2o。',
     },
     incomeTrack: {
       ...DEFAULT_INCOME_TRACK,

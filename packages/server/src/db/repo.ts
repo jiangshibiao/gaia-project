@@ -48,6 +48,11 @@ CREATE TABLE IF NOT EXISTS seats (
   PRIMARY KEY (game_id, seat)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS seats_token_unique ON seats (token);
+CREATE TABLE IF NOT EXISTS pre_game_rooms (
+  code TEXT PRIMARY KEY,
+  state TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
 `;
 
 /** 打开（必要时创建）数据库。传 ':memory:' 得内存库，测试用。 */
@@ -177,4 +182,25 @@ export function deleteActionsFrom(db: Db, gameId: string, fromSeq: number): void
   db.delete(actions)
     .where(and(eq(actions.gameId, gameId), gte(actions.seq, fromSeq)))
     .run();
+}
+
+/** 等待/选族阶段房间快照落库（upsert），防服务重启丢房；preview 由 seed 确定性重建不入库。 */
+export function savePreGameRoom(db: Db, code: string, state: unknown): void {
+  db.$client
+    .prepare(
+      'INSERT INTO pre_game_rooms (code, state, updated_at) VALUES (?, ?, ?) ' +
+        'ON CONFLICT(code) DO UPDATE SET state = excluded.state, updated_at = excluded.updated_at',
+    )
+    .run(code, JSON.stringify(state), Date.now());
+}
+
+export function deletePreGameRoom(db: Db, code: string): void {
+  db.$client.prepare('DELETE FROM pre_game_rooms WHERE code = ?').run(code);
+}
+
+export function listPreGameRooms(db: Db): { code: string; state: string }[] {
+  return db.$client.prepare('SELECT code, state FROM pre_game_rooms ORDER BY updated_at ASC').all() as {
+    code: string;
+    state: string;
+  }[];
 }

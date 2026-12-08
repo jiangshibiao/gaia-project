@@ -12,7 +12,8 @@
  *   金框联邦标记（8 种各 1，2 人局 3 枚），Twilight 放人数枚 Artifact（13 枚
  *   各不相同）；
  * - 种族微调：Ivits I2/II2、Bescods 3k、Lantids +1 power(I 区)；
- *   Moweyds 起始穿梭机在 T F Mars；Tinkeroids/Moweyds 抽 3 种 3 步星球【简化】。
+ *   Moweyds 起始穿梭机在 T F Mars；Tinkeroids/Moweyds 按规则书抽块流程定 3 种 3 步星球
+ *   （优先其他基础族母星，不足按洗好的 7 色卫星块行顺序补齐）。
  */
 import { createRng, type Rng } from './rng.js';
 import { IllegalActionError } from './errors.js';
@@ -28,6 +29,7 @@ import type {
   GameConfig,
   GameState,
   HexState,
+  HomePlanetType,
   PlayerIndex,
   PlayerState,
   ResearchTrack,
@@ -108,17 +110,34 @@ export function newGame(config: GameConfig): GameState {
   const startingVp = config.factions.map((_, i) => config.startingVp?.[i] ?? STARTING_VP);
   const players = config.factions.map((f, i) => initPlayer(f, lostFleet, startingVp[i]!));
 
-  // 4. LF 设置：Tinkeroids/Moweyds 3 步星球（preset 给定，否则 rng 抽取【简化：
-  // 纯随机，规则书抽块流程（含对手种族母星池）见 lost-fleet-rules p.7–8】）；
+  const turnOrder: PlayerIndex[] = config.turnOrder ?? players.map((_, i) => i);
+
+  // 4. LF 设置：Tinkeroids/Moweyds 3 步星球（规则书 p.7–8：7 色卫星块洗成一行；
+  // 每位新族先取场上其他基础族玩家的母星色块，不足 3 个时按顺位从色块行头部
+  // 依次取首个尚未拿走的色块；双新族同桌时公共行补入同色副本，等价于各自独立取）。
   // Moweyds 起始穿梭机在 T F Mars。
   if (lostFleet) {
-    for (let i = 0; i < players.length; i++) {
-      const def = FACTIONS[players[i]!.faction];
-      if (def.terraformThreeStepRoll === true) {
-        players[i]!.terraformThreeStep =
-          preset?.lostFleet?.terraformThreeStep?.[players[i]!.faction] ??
-          rng.shuffle([...HOME_PLANET_TYPES]).slice(0, 3);
+    const hasThreeStepRoll = players.some((p) => FACTIONS[p.faction].terraformThreeStepRoll === true);
+    const cubeRow = hasThreeStepRoll ? rng.shuffle([...HOME_PLANET_TYPES]) : [];
+    for (const seat of turnOrder) {
+      const p = players[seat]!;
+      const def = FACTIONS[p.faction];
+      if (def.terraformThreeStepRoll !== true) continue;
+      const presetSteps = preset?.lostFleet?.terraformThreeStep?.[p.faction];
+      if (presetSteps !== undefined) {
+        p.terraformThreeStep = [...presetSteps];
+        continue;
       }
+      const picked: HomePlanetType[] = [];
+      for (const other of players) {
+        const home = FACTIONS[other.faction].homePlanet;
+        if (home !== null && !picked.includes(home)) picked.push(home);
+      }
+      for (const color of cubeRow) {
+        if (picked.length >= 3) break;
+        if (!picked.includes(color)) picked.push(color);
+      }
+      p.terraformThreeStep = picked.slice(0, 3);
     }
     const moweydsSeat = config.factions.indexOf('moweyds');
     if (moweydsSeat >= 0) {
@@ -130,8 +149,6 @@ export function newGame(config: GameConfig): GameState {
       }
     }
   }
-
-  const turnOrder: PlayerIndex[] = config.turnOrder ?? players.map((_, i) => i);
 
   return {
     config: {

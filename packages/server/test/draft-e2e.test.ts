@@ -90,6 +90,21 @@ describe('e2e: draft 种族选取', () => {
     expect(snap.state.players.map((p: { vp: number }) => p.vp)).toEqual([10, 10]);
   });
 
+  it('friendly：draft 阶段 resume 重连补发的 draft_state 附带开局 preview', async () => {
+    const { a, port } = await setupRoom('friendly');
+    a.c.send({ type: 'start_game', protocolVersion: PV, token: a.token });
+    const d0 = await nextDraft(a.c);
+    expect(d0.draft.preview).toBeDefined();
+
+    const reconnected = await harness.connect(port);
+    await reconnected.send({ type: 'resume', protocolVersion: PV, token: a.token }, 'credentials');
+    const resumed = await nextDraft(reconnected);
+    expect(resumed.draft.preview).toBeDefined();
+    expect(resumed.draft.preview.board.roundScoring).toHaveLength(6);
+    expect(resumed.draft.preview.board.boosters.length).toBeGreaterThan(0);
+    expect(resumed.draft.preview.board.ships).toHaveLength(3); // 2 人 LF 移除叛乱号
+  });
+
   it('auction：抬价挤人后 confirm，起始 VP = 10 − 出价', async () => {
     const { a, b } = await setupRoom('auction');
     a.c.send({ type: 'start_game', protocolVersion: PV, token: a.token });

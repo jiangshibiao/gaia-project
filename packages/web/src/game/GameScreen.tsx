@@ -44,6 +44,7 @@ import { ResearchBoard } from './ResearchBoard';
 import { ScoreTable } from './ScoreTable';
 import { ScoreboardBoard } from './ScoreboardBoard';
 import { TopActionBar } from './TopActionBar';
+import { TurnOrderPanel } from './TurnOrderPanel';
 import { describeAction, describeDelta, factionName, federationTokenName, finalScoringName } from './display';
 
 /** 连接状态文案（右栏状态行用）。 */
@@ -54,7 +55,7 @@ const CONNECTION_LABEL: Record<string, string> = {
 };
 import { applyDragDrop, planDrag, snapHex } from './drag';
 import type { DragBuilding, DragPlan } from './drag';
-import { canExploreShip, currentQuestion, exploreCandidates, hexTargets, isReady, pick, readyAction, startSelection } from './interactions';
+import { actionHex, canExploreShip, currentQuestion, exploreCandidates, hexTargets, isReady, pick, readyAction, startSelection } from './interactions';
 import type { CategoryId, Selection } from './interactions';
 import { useGameStore } from './store';
 import type { GameStore } from './store';
@@ -359,6 +360,7 @@ export function GameScreen({ store }: { store: GameStore }): ReactElement {
     (undoDismissedAt === null && s.legalActions.some((a) => a.type === 'confirm-turn'));
   const undoDelta: [string, number][] =
     undoBarVisible && meNow !== undefined && meThen !== undefined ? describeDelta(meThen, meNow) : [];
+  const undoDeltaText = undoDelta.length > 0 ? undoDelta.map(([l, d]) => `${l}${d > 0 ? '+' : ''}${d}`).join(' ') : '无变化';
 
   const question = selection !== null ? currentQuestion(selection) : null;
   // 高亮优先级：拖拽落点 > 联邦卫星选择态 > 选择机的 hex 问题目标；
@@ -418,7 +420,22 @@ export function GameScreen({ store }: { store: GameStore }): ReactElement {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state?.pending, selection, fedStage, actor, seat]);
 
+  /** 无目标载荷的即时行动（点类别/能力格可直接执行；带落点/升轨等目标的主行动必须先确认）。 */
+  const isTargetlessAction = (a: Action): boolean => {
+    if (a.type === 'pass' || a.type === 'confirm-turn') return true;
+    if (a.type === 'special-action' || a.type === 'power-action' || a.type === 'qic-action') {
+      return a.payload === undefined || Object.keys(a.payload).length === 0;
+    }
+    return false;
+  };
+
   const onHexClick = (hex: HexKey): void => {
+    // 单候选待确认态：点击其高亮目标格 = 确认执行
+    if (selection !== null && currentQuestion(selection) === null) {
+      const hit = selection.candidates.find((a) => actionHex(a) === hex);
+      if (hit !== undefined) onSubmit(hit);
+      return;
+    }
     // 联邦卫星选择态：点击高亮格放置/撤下卫星
     if (fedStage?.stage === 'satellites') {
       if (!fedSatOptions.has(hex)) return;
@@ -477,7 +494,9 @@ export function GameScreen({ store }: { store: GameStore }): ReactElement {
     const sel = startSelection(s.legalActions, 'special');
     if (sel !== null) {
       const next = pick(sel, 'action', specialId);
-      if (!tryDirectSubmit(next)) setSelection(next);
+      // 带目标载荷时即使只剩 1 个合法落点，也先进入待确认态（地图高亮 + 可取消），绝不静默消耗回合
+      if (next.candidates.length === 1 && isTargetlessAction(next.candidates[0]!) && tryDirectSubmit(next)) return;
+      setSelection(next);
     }
   };
 
@@ -488,8 +507,8 @@ export function GameScreen({ store }: { store: GameStore }): ReactElement {
       return;
     }
     const sel = startSelection(s.legalActions, category);
-    // 无字段问题/末步已齐的类别直接提交（确认条已废）
-    if (sel !== null && tryDirectSubmit(sel)) return;
+    // 仅无目标载荷的即时行动（如 Pass / 无参数充能格）在单候选时直提；其余进入选择/确认流
+    if (sel !== null && sel.candidates.length === 1 && isTargetlessAction(sel.candidates[0]!) && tryDirectSubmit(sel)) return;
     setSelection(sel);
   };
 
@@ -626,6 +645,43 @@ export function GameScreen({ store }: { store: GameStore }): ReactElement {
         onSubmit={onSubmit}
         onLeave={() => store.leaveRoom()}
         onExport={() => store.exportGame()}
+        undoSlot={
+          undoBarVisible ? (
+            <div className="undo-bar topbar-undo" data-testid="undo-bar">
+              <span data-testid="undo-delta" hidden>
+                本次行动：{undoDeltaText}
+              </span>
+              <button
+                type="button"
+                className="top-act undo-btn"
+                data-testid="undo-turn"
+                title={`撤销本回合行动（${undoDeltaText}）`}
+                onClick={() => store.undo()}
+              >
+                撤销
+              </button>
+              <button
+                type="button"
+                className="top-act primary undo-dismiss"
+                data-testid="undo-dismiss"
+                title={`完成本回合（${undoDeltaText}）`}
+                disabled={!s.legalActions.some((a) => a.type === 'confirm-turn')}
+                onClick={() => {
+                  // 完成 = 提交 confirm-turn 放行（turnHold 期间对方按钮不亮）；
+                  // 提交成功才本地收起——对手 pending 窗口期 confirm-turn 不可用时
+                  // 不记 dismissedAt，避免完成入口被永久藏掉。
+                  const confirm = s.legalActions.find((a) => a.type === 'confirm-turn');
+                  if (confirm !== undefined) {
+                    store.submitAction(confirm);
+                    setUndoDismissedAt(lastMyActionSeq ?? s.seq);
+                  }
+                }}
+              >
+                完成
+              </button>
+            </div>
+          ) : undefined
+        }
       />
 
       {/* 服务器拒绝提示（not-your-turn / illegal-action 等）：上一动被拒绝时上屏，
@@ -663,39 +719,7 @@ export function GameScreen({ store }: { store: GameStore }): ReactElement {
               nicknames={nicknames}
               aiSeats={state.players.map((_, i) => s.room?.seats[i]?.isAI)}
               thinkingSeats={s.thinkingSeats}
-              aboveUndo={undoBarVisible}
             />
-            {/* 撤销条：我本回合行动提交后浮出（增量 + [撤销]/[完成]；
-                真人对手行动后或充能响应后不显示；[完成]= 提交 confirm-turn 放行对方） */}
-            {undoBarVisible ? (
-              <div className="undo-bar" data-testid="undo-bar">
-                <span className="undo-delta" data-testid="undo-delta">
-                  本次行动：{undoDelta.length > 0 ? undoDelta.map(([l, d]) => `${l}${d > 0 ? '+' : ''}${d}`).join(' ') : '无变化'}
-                </span>
-                <button type="button" className="btn-primary undo-btn" data-testid="undo-turn" onClick={() => store.undo()}>
-                  撤销
-                </button>
-                <button
-                  type="button"
-                  className="btn-ghost undo-dismiss"
-                  data-testid="undo-dismiss"
-                  disabled={!s.legalActions.some((a) => a.type === 'confirm-turn')}
-                  onClick={() => {
-                    // 完成 = 提交 confirm-turn 放行（turnHold 期间对方按钮不亮）；
-                    // 提交成功才本地收起——对手 pending 窗口期 confirm-turn 不可用，
-                    // 此时若先记 dismissedAt，完成入口会被永久藏掉（与上方的
-                    // 强制显示是同一防呆的两端）
-                    const confirm = s.legalActions.find((a) => a.type === 'confirm-turn');
-                    if (confirm !== undefined) {
-                      store.submitAction(confirm);
-                      setUndoDismissedAt(lastMyActionSeq ?? s.seq);
-                    }
-                  }}
-                >
-                  完成
-                </button>
-              </div>
-            ) : null}
             <BoardSvg
               ref={boardRef}
               state={state}
@@ -879,14 +903,17 @@ export function GameScreen({ store }: { store: GameStore }): ReactElement {
             onFedTokenPick={submitFedToken}
           />
           <div className="scoreboard" data-testid="scoreboard">
-            <ScoreboardBoard
-              state={state}
-              nicknames={nicknames}
-              seat={seat}
-              activeField={question?.field.key ?? null}
-              activeOptions={activeOptions}
-              onPick={applyPick}
-            />
+            <div className="scoreboard-mid">
+              <ScoreboardBoard
+                state={state}
+                nicknames={nicknames}
+                seat={seat}
+                activeField={question?.field.key ?? null}
+                activeOptions={activeOptions}
+                onPick={applyPick}
+              />
+              <TurnOrderPanel state={state} nicknames={nicknames} seat={seat} />
+            </div>
             <ScoreTable state={state} nicknames={nicknames} thinkingSeats={s.thinkingSeats} seat={seat} />
           </div>
         </aside>

@@ -8,6 +8,7 @@ import type { BoosterId } from '@gaia/engine';
 import type { FilteredState } from '@gaia/protocol';
 import { boosterImage } from '../assets';
 import { boosterName } from './display';
+import { TileRewardSummary } from './ResourceGainIcons';
 
 export interface BoostersStripProps {
   state: FilteredState;
@@ -39,6 +40,9 @@ export function BoostersStrip({ state, activeField, activeOptions, onPick }: Boo
               onClick={can ? () => onPick?.('booster', b) : undefined}
             >
               <img src={boosterImage(b)} alt={boosterName(b)} />
+              <span className="tile-hover-pop">
+                <TileRewardSummary kind="booster" id={b} />
+              </span>
             </button>
           );
         })}

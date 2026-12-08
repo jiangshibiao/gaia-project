@@ -252,6 +252,8 @@ export interface FreeMineOptions {
   unlimitedRange?: boolean;
   /** 小行星免 gaiaformer（ship-asteroid-mine）。 */
   asteroidNoGaiaformer?: boolean;
+  /** 排除小行星目标（techlf1 等以免费地改步数殖民的建矿入口；小行星不可地改）。 */
+  excludeAsteroid?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -467,10 +469,18 @@ export type PendingDecision =
   /** 免费建矿（fedlf3/fedlf4/techlf1/ship-rescore-fed 重结算）。thenCharge 同上。 */
   | { kind: 'free-mine'; player: PlayerIndex; opts: FreeMineOptions; thenCharge: ChargeOffer[] }
   /**
-   * 收入充能顺序决策：本轮收入同时含 power token 与充能、且加完 token 也无法
-   * 全部推至 III 区（转满）时，结算顺序影响分布，交由玩家选择先后。
+   * 收入充能顺序决策：本轮各来源的魔力豆/充能收入存在多种不同终态分布时，
+   * 交由玩家按任意顺序逐项领取（steps 为剩余项；无 steps 为旧日志整批兼容）。
    */
-  | { kind: 'income-order'; player: PlayerIndex; tokens: number; charge: number };
+  | { kind: 'income-order'; player: PlayerIndex; tokens: number; charge: number; steps?: IncomePowerStep[] };
+
+/** 轮初单项魔力收入图标（按来源拆开的 +N 魔力豆入 I 区 / 充能 M）。 */
+export interface IncomePowerStep {
+  /** 来源名称（如「星际要塞」「助推器」「经济轨」「科技板」），供 UI 展示。 */
+  source: string;
+  powerToken?: number;
+  chargePower?: number;
+}
 
 // ---------------------------------------------------------------------------
 // 游戏状态
@@ -592,7 +602,7 @@ export interface GameState {
   /** 盖亚阶段待处理 PI 决策的玩家队列（terrans/itars PI；按桌序逐个置为 pending）。 */
   gaiaPhaseQueue: PlayerIndex[];
   /** 收入充能顺序待决队列（turnOrder 序；逐个置为 pending income-order）。 */
-  incomeQueue: { player: PlayerIndex; tokens: number; charge: number }[];
+  incomeQueue: { player: PlayerIndex; tokens: number; charge: number; steps?: IncomePowerStep[] }[];
   /**
    * 回合完成闸（行动后未确认）：非 pass 主行动及其 pending 全部响应完毕后置为
    * 行动者座位——该玩家仍可免费兑换/烧脑，确认（confirm-turn）或撤销前，
@@ -796,8 +806,8 @@ export type ResponseAction =
     }
   /** 免费建矿（响应 pending free-mine）；hex=null = 无合法目标跳过。 */
   | { type: 'free-mine'; hex: HexKey | null }
-  /** 收入充能顺序（响应 pending income-order）：先拿 token 再充能 / 先充能再拿 token。 */
-  | { type: 'income-order'; order: 'tokens-first' | 'charge-first' }
+  /** 收入充能顺序（响应 pending income-order）：stepIndex = 领取剩余第 N 项魔力收入；order = 一键整批先拿豆/先充能（含旧日志兼容）。 */
+  | { type: 'income-order'; order?: 'tokens-first' | 'charge-first'; stepIndex?: number }
   /** 回合完成确认（turnHold 期间由持闸玩家提交；提交后下一玩家才可行动）。 */
   | { type: 'confirm-turn' };
 

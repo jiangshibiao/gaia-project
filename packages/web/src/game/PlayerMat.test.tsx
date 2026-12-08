@@ -97,6 +97,26 @@ describe('<PlayerMat> 族板整图渲染契约', () => {
     expect(img?.src).toContain('/assets/factions/hi/moweyds_board_bgg9503664.png');
   });
 
+  it('tinkeroids 修补板块：无常驻总览行，悬停/点击浮出 6 块状态，用后仅在右侧盖 1 个标记', () => {
+    const state = fixture(['tinkeroids', 'terrans'], true);
+    const p = state.players[0]!;
+    p.buildings.pi = 0;
+    p.tinkering.current = 'tink1';
+    p.roundAbilityUsed = ['tinkeroids-tile'];
+    const { container, getByTestId, queryByTestId } = render(<PlayerMat state={state} playerIdx={0} />);
+    expect(queryByTestId('tinkering-pool-0')).toBeNull();
+    expect(getByTestId('mat-tinkering-tile-0')).toBeInTheDocument();
+    expect(queryByTestId('mat-pi-action-0')).toBeNull();
+    expect(getByTestId('mat-pi-used-0')).toBeInTheDocument();
+    expect(container.querySelectorAll('.mat-used-token')).toHaveLength(0);
+    expect(queryByTestId('tink-popover-0')).toBeNull();
+    fireEvent.click(getByTestId('tink-info-0'));
+    expect(getByTestId('tink-popover-0')).toBeInTheDocument();
+    expect(getByTestId('tink-pop-tink1-0')).toHaveAttribute('data-status', 'current');
+    expect(getByTestId('tink-pop-tink2-0')).toHaveAttribute('data-status', 'available');
+    expect(getByTestId('tink-pop-tink6-0')).toHaveAttribute('data-status', 'available');
+  });
+
   it('bescods 学院叠加在左、PI 在右（override 生效）', () => {
     const state = fixture(['bescods', 'terrans']);
     const { container } = render(<PlayerMat state={state} playerIdx={0} />);

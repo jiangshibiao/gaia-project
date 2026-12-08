@@ -150,6 +150,7 @@ interface MineEstimateOptions {
   tempRange?: number;
   shipCreditBuild?: boolean;
   asteroidNoGaiaformer?: boolean;
+  excludeAsteroid?: boolean;
 }
 
 /** build-mine 目标成本估算（computeMineTarget 的近似，支持各免费步/临时射程入口）。 */
@@ -183,7 +184,7 @@ function estimateMine(
     ore = 1;
     credits = 2;
   } else if (planet === 'asteroid') {
-    if (opts?.shipCreditBuild === true) return null;
+    if (opts?.shipCreditBuild === true || opts?.excludeAsteroid === true) return null;
     // 免矿费；普通小行星建矿牺牲 1 gaiaformer，Eclipse 行动格免除。
   } else if (planet === 'gaia') {
     if (!gaiaformerRecover && opts?.shipCreditBuild !== true) {
@@ -1778,6 +1779,7 @@ function scoreBoardAction(
   if (def.effect.kind === 'build-mine' && payload?.hex !== undefined) {
     s += scoreBuildMine(ctx, payload.hex, {
       freeTerraformSteps: def.effect.freeTerraformSteps,
+      excludeAsteroid: true,
     }) - mineBaseValue(ctx);
   }
   s -= costValue(ctx, def.cost);
@@ -1854,6 +1856,7 @@ function scoreSpecialAction(
       if (payload?.hex !== undefined) {
         s += scoreBuildMine(ctx, payload.hex, {
           freeTerraformSteps: id === 'space-giants-mine' ? 2 : 1,
+          excludeAsteroid: true,
         }) - mineBaseValue(ctx);
       } else {
         s += scoringVp(ctx, 'build-mine') + scoringVp(ctx, 'terraform-step', id === 'space-giants-mine' ? 2 : 1) +
@@ -1919,6 +1922,7 @@ function scoreSpecialAction(
       if ((tile === 'tink1' || tile === 'tink4') && payload?.hex !== undefined) {
         s += scoreBuildMine(ctx, payload.hex, {
           freeTerraformSteps: tile === 'tink1' ? 1 : 3,
+          excludeAsteroid: true,
         }) - mineBaseValue(ctx);
       }
       return s;

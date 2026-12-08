@@ -8,7 +8,7 @@
  *
  * tuneEnvVar：从环境变量读 JSON DeepPartial 注入 overrides（bench 消融调参用）。
  */
-import { applyAction, previewIncomeOrder, stableStringify, type Action, type GameState, type PlayerIndex } from '@gaia/engine';
+import { analyzeIncomeSteps, applyAction, previewIncomeOrder, stableStringify, type Action, type GameState, type PlayerIndex } from '@gaia/engine';
 import type {
   AgentInstance,
   AgentPlugin,
@@ -171,16 +171,25 @@ export function createEvalPlugin(opts: EvalPluginOptions): AgentPlugin {
           const scored = ranked.scored;
           openingPlan = ranked.plan;
           if (ctx.cfg.charge.preferReadyIncome && state.config.lostFleet && state.pending?.kind === 'income-order') {
-            const { tokens, charge } = state.pending;
-            const tokensFirst = previewIncomeOrder(ctx.me, tokens, charge, 'tokens-first');
-            const chargeFirst = previewIncomeOrder(ctx.me, tokens, charge, 'charge-first');
-            const difference = tokensFirst.charged - chargeFirst.charged || tokensFirst.spendable - chargeFirst.spendable;
-            if (difference !== 0) {
-              const order = difference > 0 ? 'tokens-first' : 'charge-first';
-              const choice = legal.find(action => action.type === 'income-order' && action.order === order);
-              if (choice) {
-                lastReason = `${opts.meta.name}: 收入顺序 ${order}`;
+            const { tokens, charge, steps } = state.pending;
+            if (steps !== undefined && steps.length > 1) {
+              const { bestFirstStep } = analyzeIncomeSteps(ctx.me, steps);
+              const choice = legal.find(action => action.type === 'income-order' && action.stepIndex === bestFirstStep);
+              if (choice !== undefined) {
+                lastReason = `${opts.meta.name}: 收入逐项 ${steps[bestFirstStep]!.source}#${bestFirstStep}`;
                 return choice;
+              }
+            } else {
+              const tokensFirst = previewIncomeOrder(ctx.me, tokens, charge, 'tokens-first');
+              const chargeFirst = previewIncomeOrder(ctx.me, tokens, charge, 'charge-first');
+              const difference = tokensFirst.charged - chargeFirst.charged || tokensFirst.spendable - chargeFirst.spendable;
+              if (difference !== 0) {
+                const order = difference > 0 ? 'tokens-first' : 'charge-first';
+                const choice = legal.find(action => action.type === 'income-order' && action.order === order);
+                if (choice) {
+                  lastReason = `${opts.meta.name}: 收入顺序 ${order}`;
+                  return choice;
+                }
               }
             }
           }

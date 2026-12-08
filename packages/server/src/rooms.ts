@@ -349,6 +349,26 @@ export class RoomManager {
     this.tokenIndex.delete(token);
   }
 
+  /** 服务重启后从 SQLite 恢复等待/选族房间：AI 恒在线，真人标离线待 resume 重连。 */
+  restorePreGame(room: Room): void {
+    if (this.rooms.has(room.code)) return;
+    for (const s of room.seats) {
+      if (s === null) continue;
+      if (s.isAI) {
+        s.connected = true;
+      } else {
+        s.connected = false;
+        this.tokenIndex.set(s.token, room);
+      }
+    }
+    this.rooms.set(room.code, room);
+  }
+
+  /** 是否仍有真人座位（无真人时预开局房间可直接清除快照）。 */
+  hasHumanSeats(room: Room): boolean {
+    return room.seats.some((s) => s !== null && !s.isAI);
+  }
+
   private generateCode(): string {
     for (let attempt = 0; attempt < MAX_CODE_RETRIES; attempt++) {
       let code = '';

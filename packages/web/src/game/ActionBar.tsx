@@ -16,13 +16,15 @@ import type { ReactElement } from 'react';
 import { previewPassiveCharge, type Action, type GameState, type PlayerIndex } from '@gaia/engine';
 import { actorOf } from '@gaia/protocol';
 import type { FilteredState } from '@gaia/protocol';
-import { tinkeringTileImage } from '../assets';
+import { markerImage, tinkeringTileImage } from '../assets';
 import { factionName, POWER_AREA_NAMES } from './display';
+import { TileRewardSummary } from './ResourceGainIcons';
 import {
   categoryDef,
   currentQuestion,
   describeCandidate,
   findResponse,
+  hexTargets,
 } from './interactions';
 import type { Selection } from './interactions';
 
@@ -80,6 +82,30 @@ export function ActionBar({
     }
 
     const q = currentQuestion(selection);
+    if (q === null && selection.candidates.length === 1) {
+      const only = selection.candidates[0]!;
+      const hasHex = hexTargets(selection).size > 0;
+      return (
+        <div className="action-bar" data-testid="action-bar">
+          <div className="selection-dialog" data-testid="selection-dialog">
+            <header className="dialog-head">
+              <span data-testid="single-candidate-label">
+                {def.label}：{describeCandidate(only)}
+                {hasHex ? '（可点击地图高亮格）' : ''}
+              </span>
+              <button type="button" className="btn-ghost" data-testid="selection-cancel" onClick={onCancelSelection}>
+                取消
+              </button>
+            </header>
+            <div className="option-grid">
+              <button type="button" className="option-btn" data-testid="confirm-single-candidate" onClick={() => onSubmit(only)}>
+                确认执行
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
     if (q === null) {
       // 候选 >1 但无区分字段（字段表未覆盖的退化情形）：列表直选兜底
       return (
@@ -134,6 +160,8 @@ export function ActionBar({
                         <img className="tinkering-tile-img" src={tinkeringTileImage(o.value)} alt={o.label} />
                         <span>{o.label}</span>
                       </>
+                    ) : o.value !== null && (q.field.key === 'techTile' || q.field.key === 'advTechTile' || q.field.key === 'booster') ? (
+                      TileRewardSummary({ kind: q.field.key === 'booster' ? 'booster' : q.field.key === 'advTechTile' ? 'adv' : 'tech', id: o.value }) ?? o.label
                     ) : (
                       o.label
                     )}
@@ -167,7 +195,7 @@ export function ActionBar({
     if (pending === null) return null;
     switch (pending.kind) {
       case 'brainstone-charge':
-        return pending.player === seat ? '选择充能后的脑石位置' : '等待塔克隆分配充能';
+        return pending.player === seat ? '选择充能后的利爪脑石位置（III 区花费时抵 3 魔力）' : '等待利爪族分配充能';
       case 'charge':
         if (!chargeOptions.length) return `等待对手响应充能邀约（${pending.queue.length} 人）…`;
         if (chargeOptions.length > 1) return '选择充能后的魔力分布';
@@ -186,6 +214,9 @@ export function ActionBar({
         if (pending.player !== seat) return '等待对手结算收入…';
         const pw = state.players[pending.player]?.power;
         const bowls = pw !== undefined ? `（当前 I ${pw.bowl1} · II ${pw.bowl2} · III ${pw.bowl3}）` : '';
+        if (pending.steps !== undefined && pending.steps.length > 0) {
+          return `收入结算${bowls}：按顺序点击领取各项魔力收入`;
+        }
         return `收入结算顺序${bowls}：+${pending.tokens} 魔力豆 与 充能 ${pending.charge} 谁先？`;
       }
       default:
@@ -210,7 +241,7 @@ export function ActionBar({
             return (
               <button key={i} type="button" className="btn-primary" data-testid={i === 0 ? 'charge-accept' : `charge-accept-${i}`} onClick={() => onSubmit(action)}>
                 {chargeOptions.length === 1 ? `充能（-${vpCost} 分）` :
-                  `充 ${amount}（-${vpCost} 分）· 豆 I/II/III：${bowl1}/${bowl2}/${bowl3} · 脑石 ${area}`}
+                  `充 ${amount}（-${vpCost} 分）· 豆 I/II/III：${bowl1}/${bowl2}/${bowl3} · 利爪脑石 ${area}`}
               </button>
             );
           })}
@@ -219,7 +250,7 @@ export function ActionBar({
             const power = action.destination === pending.alternative.brainstone ? pending.alternative : state.players[seat]!.power;
             return (
               <button key={action.destination} type="button" className="btn-primary" onClick={() => onSubmit(action)}>
-                {`脑石 ${POWER_AREA_NAMES[action.destination]} · 豆 I/II/III：${power.bowl1}/${power.bowl2}/${power.bowl3}`}
+                {`利爪脑石 ${POWER_AREA_NAMES[action.destination]} · 豆 I/II/III：${power.bowl1}/${power.bowl2}/${power.bowl3}`}
               </button>
             );
           })}
@@ -235,24 +266,43 @@ export function ActionBar({
           ) : null}
           {pending?.kind === 'income-order' && pending.player === seat ? (
             <>
+              {pending.steps !== undefined
+                ? legalActions.map((action) => {
+                    if (action.type !== 'income-order' || action.stepIndex === undefined) return null;
+                    const step = pending.steps![action.stepIndex]!;
+                    const isToken = step.powerToken !== undefined;
+                    return (
+                      <button
+                        key={`step-${action.stepIndex}`}
+                        type="button"
+                        className="btn-primary income-step-btn"
+                        data-testid={`income-step-${action.stepIndex}`}
+                        onClick={() => onSubmit(action)}
+                      >
+                        {isToken ? <img className="rg-icon" src={markerImage('Power')} alt="魔力豆" /> : null}
+                        {step.source} {isToken ? `+${step.powerToken} 豆` : `↻充能 ${step.chargePower}`}
+                      </button>
+                    );
+                  })
+                : null}
               {incomeTokensFirst !== undefined ? (
                 <button
                   type="button"
-                  className="btn-primary"
+                  className={pending.steps !== undefined ? 'btn-ghost' : 'btn-primary'}
                   data-testid="income-tokens-first"
                   onClick={() => onSubmit(incomeTokensFirst)}
                 >
-                  先拿豆 +{pending.tokens}
+                  {pending.steps !== undefined ? '全部先拿豆' : `先拿豆 +${pending.tokens}`}
                 </button>
               ) : null}
               {incomeChargeFirst !== undefined ? (
                 <button
                   type="button"
-                  className="btn-primary"
+                  className={pending.steps !== undefined ? 'btn-ghost' : 'btn-primary'}
                   data-testid="income-charge-first"
                   onClick={() => onSubmit(incomeChargeFirst)}
                 >
-                  先充能 {pending.charge}
+                  {pending.steps !== undefined ? '全部先充能' : `先充能 ${pending.charge}`}
                 </button>
               ) : null}
             </>

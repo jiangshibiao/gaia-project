@@ -15,7 +15,7 @@ export { enumerateActions } from './enumerate.js';
 export { applyAction, settleSetupSkips, type ApplyOptions } from './apply.js';
 export { cloneState } from './clone.js';
 export { MAX_CREDITS, MAX_KNOWLEDGE, MAX_ORE, applyGain, gainPowerTokensToBowl3, gainResources, moveGaiaPowerToBowl, powerTokensInCycle, spendablePower } from './state.js';
-export { previewIncomeOrder } from './actions/income.js';
+export { analyzeIncomeSteps, previewIncomeOrder } from './actions/income.js';
 export { incomeCanFullyCharge } from './turn.js';
 export { RandomAgent, playGame, MAX_STEPS, type PlayerAgent } from './agents/random.js';
 

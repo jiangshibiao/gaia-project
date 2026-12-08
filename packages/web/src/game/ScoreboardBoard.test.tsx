@@ -88,6 +88,20 @@ describe('<ScoreboardBoard> 终局计分与进度', () => {
     expect(container.querySelectorAll('.sb-final-marker')).toHaveLength(state.board.finalScoring.length * 4);
   });
 
+  it('同 count 的 token 横向错开互不遮挡，且下方标注对应数字', () => {
+    const state = fixture();
+    state.board.finalScoring = ['gaia', 'planetType'];
+    const { container } = renderBoard(state);
+    // 开局四家盖亚星皆为 0 → 4 个 token 必须在 0 列横向错开且都标 0
+    const xs = [0, 1, 2, 3].map((i) => {
+      const el = container.querySelector<HTMLElement>(`[data-testid="final-count-gaia-${i}"]`)!;
+      expect(container.querySelector(`[data-testid="final-count-num-gaia-${i}"]`)?.textContent).toBe('0');
+      return parseFloat(el.style.left);
+    });
+    expect(new Set(xs).size).toBe(4);
+    expect((Math.min(...xs) + Math.max(...xs)) / 2).toBeCloseTo(SB_FINAL_ROWS[0]!.x0 * 100, 1);
+  });
+
   it('finalCounts 与引擎一致；领先者带 data-lead', () => {
     const state = fixture();
     // 人为制造计数差：给玩家 2 更多联邦（satellite 条件数卫星连接数以外的近似，

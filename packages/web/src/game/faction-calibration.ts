@@ -60,10 +60,12 @@ export interface FactionBoardCalibration {
   ac2ActionSlot?: RelPoint;
   /** tinkeroids/moweyds 3 步改造星球标注格（大轮盘下三小格；setup 抽取结果按序放入）。 */
   threeStepSlots?: readonly RelPoint[];
-  /** 资源轨（板顶 0-15 单轨）：cell0 中心 x、格距 dx、token 中心 y、token 直径 cellW
-   *  （略小于格宽；黄钱×2/白矿×1/蓝知×1 实体风 token）。
-   *  标定图：TEMPLATE=Terrans.jpg、LF_PHOTO=darkanians BGG 照、LF_RENDER=tinkeroids 官方渲染。 */
-  resourceTrack?: { x0: number; dx: number; y: number; cellW: number };
+  /** tinkeroids 当轮修补板块（Tinkering tile）覆盖中心（对齐板面橙色八边形槽）。 */
+  tinkeringSlot?: RelPoint;
+  /** 资源轨（板顶 0-15 单轨）：16 格凹槽圆心 x 数组（第 0 格为独立宽格，1–15 格间距自左向右渐缩，
+   *  线性外推会压竖条，故逐格实测）、token 中心 y、token 直径 cellW（黄钱×2/白矿×1/蓝知×1）。
+   *  标定图：TEMPLATE=Terrans.jpg、LF_PHOTO=darkanians/space-giants BGG 照、LF_RENDER=tinkeroids 官方渲染、moweyds BGG 照。 */
+  resourceTrack?: { xs: readonly number[]; y: number; cellW: number };
 }
 
 /** 基础族扫描图宽高比（1753×1117）。 */
@@ -92,8 +94,12 @@ const TEMPLATE = {
   // ac2 特殊行动八边形在学院槽正下方（按 terrans/gleens 板标定 ≈(0.636,0.60)）
   ac2ActionSlot: { x: 0.636, y: 0.6 },
   gaiaformerSlots: [0.806, 0.884, 0.961].map((x) => ({ x, y: 0.352 })),
-  // 资源轨（按 1753×1117 图圆形凹槽实测：cell0 圆心 0.0536、格距 0.0590、凹槽圆心高 0.0825；凹槽直径≈0.035，取 0.035 防压竖线）
-  resourceTrack: { x0: 0.0536, dx: 0.059, y: 0.0825, cellW: 0.035 },
+  // 资源轨（1753×1117 逐格实测 16 个凹槽圆心）
+  resourceTrack: {
+    xs: [0.0539, 0.1445, 0.2084, 0.2715, 0.3351, 0.3987, 0.462, 0.5248, 0.5875, 0.6511, 0.7147, 0.7723, 0.8242, 0.8756, 0.9269, 0.9795],
+    y: 0.0825,
+    cellW: 0.034,
+  },
 } satisfies Omit<FactionBoardCalibration, 'image'>;
 
 /** bescods：PI 与学院位置左右互换。 */
@@ -125,10 +131,21 @@ const LF_PHOTO = {
   piSlot: { x: 0.166, y: 0.519 },
   ac1Slot: { x: 0.523, y: 0.521 },
   ac2Slot: { x: 0.632, y: 0.535 },
-  gaiaformerSlots: [0.807, 0.887, 0.963].map((x) => ({ x, y: 0.355 })),
-  // 资源轨（按 2870×1851 图圆形凹槽实测：cell0 圆心 0.0627、格距 0.0592、凹槽圆心高 0.0815；token 0.035 落入凹槽内）
-  resourceTrack: { x0: 0.0627, dx: 0.0592, y: 0.0815, cellW: 0.035 },
+  gaiaformerSlots: [0.807, 0.878, 0.949].map((x) => ({ x, y: 0.355 })),
+  // 资源轨（2870×1851 darkanians 逐格实测 16 个凹槽圆心）
+  resourceTrack: {
+    xs: [0.069, 0.1613, 0.2226, 0.2829, 0.3434, 0.4042, 0.4653, 0.5263, 0.5873, 0.6488, 0.7102, 0.766, 0.8162, 0.8662, 0.916, 0.9668],
+    y: 0.0815,
+    cellW: 0.034,
+  },
 } satisfies Omit<FactionBoardCalibration, 'image'>;
+
+/** space-giants BGG 照与 darkanians 同组合照但资源轨竖条位置略异，单独逐格实测。 */
+const LF_PHOTO_GIANTS_TRACK = {
+  xs: [0.069, 0.1554, 0.2177, 0.2794, 0.3407, 0.4019, 0.463, 0.5235, 0.5841, 0.6458, 0.7078, 0.7641, 0.8151, 0.8662, 0.9169, 0.9686],
+  y: 0.0815,
+  cellW: 0.034,
+} as const;
 
 const BASE_FACTIONS: readonly FactionId[] = [
   'terrans',
@@ -159,18 +176,22 @@ function buildCalibrations(): Record<FactionId, FactionBoardCalibration> {
     image: factionBoardImage('tinkeroids'),
     ...TEMPLATE,
     aspect: LF_RENDER_ASPECT,
-    // 资源轨（按 2000×1267 官方渲染圆形凹槽实测：cell0 圆心 0.0609、格距 0.0590、凹槽圆心高 0.0770；token 0.034）
-    resourceTrack: { x0: 0.0609, dx: 0.059, y: 0.077, cellW: 0.034 },
+    // 资源轨（2000×1267 官方渲染逐格实测 16 个凹槽圆心）
+    resourceTrack: {
+      xs: [0.0615, 0.1512, 0.2145, 0.2767, 0.339, 0.4015, 0.4642, 0.5265, 0.5887, 0.6515, 0.714, 0.7705, 0.8212, 0.872, 0.9227, 0.9745],
+      y: 0.077,
+      cellW: 0.034,
+    },
     // 3 步改造星球标注格（按 2000×1267 图标定：大轮盘下三小格）
     threeStepSlots: [
       { x: 0.757, y: 0.583 },
       { x: 0.79, y: 0.583 },
       { x: 0.822, y: 0.583 },
     ],
+    tinkeringSlot: { x: 0.3123, y: 0.4963 },
   };
-  for (const f of ['space-giants', 'darkanians'] as const) {
-    out[f] = { image: factionBoardImage(f), ...LF_PHOTO };
-  }
+  out.darkanians = { image: factionBoardImage('darkanians'), ...LF_PHOTO };
+  out['space-giants'] = { image: factionBoardImage('space-giants'), ...LF_PHOTO, resourceTrack: LF_PHOTO_GIANTS_TRACK };
   // moweyds：BGG 9503664 下半块（2950×1879），与 9503663 同组照片同版型，共用 LF_PHOTO 标定。
   out.moweyds = {
     image: factionBoardImage('moweyds'),
@@ -179,8 +200,12 @@ function buildCalibrations(): Record<FactionId, FactionBoardCalibration> {
     // 矿行印刷与 darkanians 不同（按 2950×1879 图标定：槽 x 起始 0.1578、间距 0.0485；
     // TS/实验室/PI/学院行与 LF_PHOTO 一致）
     mineSlots: [0.1578, 0.2061, 0.2541, 0.3027, 0.3512, 0.3997, 0.4483, 0.4969].map((x) => ({ x, y: 0.903 })),
-    // 资源轨（按 2950×1879 图圆形凹槽实测：cell0 圆心 0.0631、格距 0.0592、凹槽圆心高 0.0845）
-    resourceTrack: { x0: 0.0631, dx: 0.0592, y: 0.0845, cellW: 0.035 },
+    // 资源轨（2950×1879 逐格实测 16 个凹槽圆心）
+    resourceTrack: {
+      xs: [0.0655, 0.1557, 0.217, 0.2777, 0.3384, 0.3989, 0.4594, 0.5196, 0.5799, 0.6413, 0.7028, 0.7587, 0.8096, 0.8601, 0.9103, 0.9617],
+      y: 0.0845,
+      cellW: 0.034,
+    },
     // 3 步改造星球标注格（按 2950×1879 图标定）
     threeStepSlots: [
       { x: 0.745, y: 0.581 },
@@ -199,12 +224,13 @@ export interface ResourceTokenPlacement {
   x: number;
   y: number;
   width: number;
+  zIndex: number;
   label: string;
 }
 
 /**
- * 资源轨 token 布局：横向严格对齐所在格凹槽圆心（不做水平 jitter，避免压竖直分隔线）；
- * 同格多枚 token 时按比例缩小并在格内纵向微叠，列归属始终明确。
+ * 资源轨 token 布局：所有 token 统一全尺寸，横向严格对齐所在格凹槽圆心（不压竖直分隔线）；
+ * 同格多枚 token 时沿纵向微叠成摞（对称分布于格中心上下），尺寸绝不缩小。
  */
 export function layoutResourceTokens(
   rt: NonNullable<FactionBoardCalibration['resourceTrack']>,
@@ -227,14 +253,15 @@ export function layoutResourceTokens(
     const idx = seen.get(t.cell) ?? 0;
     seen.set(t.cell, idx + 1);
     const count = counts.get(t.cell)!;
-    const scale = count <= 1 ? 1 : count === 2 ? 0.82 : 0.62;
-    const dy = count <= 1 ? 0 : (idx - (count - 1) / 2) * 0.46 * tokenRelH;
+    const step = count <= 2 ? 0.36 : 0.3;
+    const dy = count <= 1 ? 0 : (idx - (count - 1) / 2) * step * tokenRelH;
     return {
       key: t.key,
       kind: t.kind,
-      x: rt.x0 + t.cell * rt.dx,
+      x: rt.xs[t.cell] ?? rt.xs[0]!,
       y: rt.y + dy,
-      width: rt.cellW * scale,
+      width: rt.cellW,
+      zIndex: 10 + idx,
       label: t.label,
     };
   });
@@ -280,6 +307,6 @@ export const BUILDING_SPRITE: Record<'mine' | 'ts' | 'lab' | 'pi' | 'academy', B
 
 /** gaiaformer 图宽度（相对图宽）。棋子图内容占比仅 ~42%（透明边距大），
  *  0.078 时可见内容 ≈ 0.032 ≈ 槽位八边形大小。 */
-export const GAIAFORMER_WIDTH = 0.078;
+export const GAIAFORMER_WIDTH = 0.092;
 /** 脑石图宽度（相对图宽）。 */
 export const BRAINSTONE_WIDTH = 0.032;

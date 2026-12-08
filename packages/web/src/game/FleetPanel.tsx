@@ -25,6 +25,7 @@ import type { FilteredState } from '@gaia/protocol';
 import {
   ACTION_TOKEN_IMAGE,
   SHIP_BOARD_IMAGE,
+  SHUTTLE_COLOR_FILTER,
   artifactImage,
   federationTokenImage,
   shuttleImage,
@@ -97,6 +98,7 @@ function ShipOverlays({
               <img
                 className="slot-shuttle"
                 src={shuttleImage(FACTIONS[state.players[occupant]?.faction ?? 'terrans'].color)}
+                style={{ filter: SHUTTLE_COLOR_FILTER[FACTIONS[state.players[occupant]?.faction ?? 'terrans'].color] }}
                 alt=""
                 aria-hidden="true"
               />

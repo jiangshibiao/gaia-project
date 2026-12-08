@@ -30,9 +30,9 @@ export const AI_FACTION_ORDER_LABEL: Record<AIFactionOrder, string> = {
   alternating: '按顺位人机轮流（AI 智能选）',
 };
 const AI_FACTION_ORDERS: readonly AIFactionOrder[] = [
+  'ai-random-then-human',
   'human-then-ai-random',
   'human-then-assign-ai',
-  'ai-random-then-human',
   'alternating',
 ];
 
@@ -84,9 +84,9 @@ export function Lobby({ store }: { store: GameStore }): ReactElement {
   const [createNick, setCreateNick] = useState('');
   const [playerCount, setPlayerCount] = useState('4');
   const [lostFleet, setLostFleet] = useState(true);
-  const [factionMode, setFactionMode] = useState<FactionMode>('random');
+  const [factionMode, setFactionMode] = useState<FactionMode>('friendly');
   const [aiCount, setAiCount] = useState('0');
-  const [aiFactionOrder, setAiFactionOrder] = useState<AIFactionOrder>('human-then-ai-random');
+  const [aiFactionOrder, setAiFactionOrder] = useState<AIFactionOrder>('ai-random-then-human');
   const [seedText, setSeedText] = useState('');
   const [joinNick, setJoinNick] = useState('');
   const [joinCode, setJoinCode] = useState('');
